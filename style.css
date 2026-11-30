@@ -750,7 +750,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ---- Workspace layout --------------------------------------------- */
 /* One column on every screen, in the order a person works (Marcos,
-   2026-10-02): the picture and its crop, what the file reveals, size,
+   2026-10-02): the picture and its edits, what the file reveals, size,
    format and name, then the one button. Reading order, tab order and
    visual order are the same. */
 .ms-workspace {
@@ -859,10 +859,164 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .ms-crop-box.is-locked .ms-handle-edge { display: none; }
 
-.ms-crop-controls,
+.ms-edit-controls,
+.ms-edit-options,
+.ms-edit-part,
 .ms-crop-options {
   display: grid;
   gap: var(--sp-sm);
+}
+
+/* Edit the picture (1.2.0): the Crop tool and the Hide tool share the one picture.
+   While the Hide tool is active the crop frame stays visible, so the person sees what
+   will be kept, but it takes no pointer input; while the Crop tool is active the hide
+   layer shows what is hidden and takes none either. */
+.ms-edit-part {
+  padding-top: var(--sp-xs);
+}
+
+.ms-stage[data-tool="hide"] .ms-crop-layer { pointer-events: none; }
+.ms-stage[data-tool="crop"] .ms-hide-layer { pointer-events: none; }
+
+.ms-hide-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.ms-hide-layer:focus-visible {
+  outline: 3px solid var(--accent-primary);
+  outline-offset: -3px;
+}
+
+.ms-stage[data-tool="crop"] .ms-hide-layer { cursor: default; }
+
+.ms-hide-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* The selected item. Only ever drawn on the page: it is never part of a new file. */
+.ms-hide-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed #ffffff;
+  outline: 1px dashed #000000;
+  pointer-events: none;
+}
+
+.ms-hide-outline.is-round { border-radius: 50%; }
+
+.ms-hide-field {
+  display: grid;
+  gap: var(--sp-xs);
+}
+
+.ms-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ms-swatch-dot {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  background: #808080;
+}
+
+.ms-swatch[data-colour="#000000"] .ms-swatch-dot { background: #000000; }
+.ms-swatch[data-colour="#ffffff"] .ms-swatch-dot { background: #ffffff; }
+.ms-swatch[data-colour="#808080"] .ms-swatch-dot { background: #808080; }
+
+.ms-other-colour {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.ms-other-colour .ms-colour {
+  width: 3rem;
+  height: 44px;
+}
+
+/* The controls of Edit the picture are used with a finger, so each is at least 44 pixels high. */
+.ms-edit-controls .ms-chip,
+.ms-edit-controls .ms-btn-small {
+  min-height: 44px;
+}
+
+.ms-edit-controls .ms-emoji-pick {
+  min-width: 44px;
+}
+
+.ms-range-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-sm) var(--sp-md);
+}
+
+.ms-range {
+  flex: 1 1 12rem;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.ms-hide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.ms-hide-list-title {
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.ms-hide-list {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: var(--sp-xs);
+  list-style: none;
+}
+
+.ms-hide-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ms-hide-item[aria-current="true"] {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.ms-hide-item-name {
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .ms-readout {

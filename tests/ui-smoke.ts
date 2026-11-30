@@ -578,7 +578,7 @@ try {
     // This file has no XMP, so with nothing ticked nothing changes: no file, and the reason.
     await p.tick({});
     const idle = await p.pressIdle();
-    check(`${tag} nothing ticked and nothing else chosen makes no file and says why`, idle.results && !idle.links && idle.text === 'Nothing to change yet: tick something to remove, or choose a crop, size or format.' && idle.focus === 'go-btn', idle);
+    check(`${tag} nothing ticked and nothing else chosen makes no file and says why`, idle.results && !idle.links && idle.text === 'Nothing to change yet: tick something to remove, or edit the picture, or choose a size or format.' && idle.focus === 'go-btn', idle);
     await p.tick({ red: true, amber: true, green: true });
     const bake = await p.ev("document.getElementById('mode-line').textContent + ' | ' + document.getElementById('mode-reasons').textContent");
     check(`${tag} removing rotation says the picture is re-saved and turned`, /re-saves the picture/.test(bake) && /right way up/.test(bake), bake);
@@ -597,6 +597,7 @@ try {
 
     // Crop with a fixed shape, then keyboard moves.
     await p.tick({ red: true, amber: true });
+    await p.ev("document.getElementById('edit-toggle').click()");
     await p.ev("document.getElementById('crop-toggle').click()");
     await p.ev("document.querySelector('#crop-ratios [data-ratio=\"1:1\"]').click()");
     const before = await p.ev("document.getElementById('crop-readout').textContent");
@@ -637,7 +638,7 @@ try {
     }
     await p.shotOf(`${tag}-4-crop`, '#preview-card');
     await p.shotOf(`${tag}-4-crop-result`, '#results');
-    await p.ev("document.getElementById('crop-toggle').click()");
+    await p.ev("document.getElementById('edit-toggle').click()");
 
     // Transparent PNG to JPEG on a chosen background.
     await p.load(['png-transparent.png']);
@@ -696,8 +697,8 @@ try {
 
     // HEIC: Chromium cannot decode it, so only metadata removal is offered.
     await p.load(['heic-everything.heic']);
-    const heic = await p.ev("({ note: document.getElementById('preview-missing').textContent, disabled: document.getElementById('format-select').disabled, crop: document.getElementById('crop-toggle').closest('label').hidden })");
-    check(`${tag} HEIC without a decoder says so and disables edits`, heic.note === 'Preview is not available for HEIC in this browser. Removing metadata still works; cropping, resizing and changing format do not.' && heic.disabled && heic.crop, heic);
+    const heic = await p.ev("({ note: document.getElementById('preview-missing').textContent, disabled: document.getElementById('format-select').disabled, crop: document.getElementById('edit-toggle').closest('label').hidden })");
+    check(`${tag} HEIC without a decoder says so and disables edits`, heic.note === 'Preview is not available for HEIC in this browser. Removing metadata still works; editing, resizing and changing format do not.' && heic.disabled && heic.crop, heic);
     await p.press();
     files = await p.download();
     name = Object.keys(files)[0];
@@ -730,7 +731,7 @@ try {
 
     // Several files at once, plus one that is not a picture.
     await p.load(['jpeg-everything.jpg', 'webp-everything.webp', 'not-an-image.pdf']);
-    const multi = await p.ev("({ err: document.getElementById('pick-errors').textContent, files: document.querySelectorAll('#file-list .ms-file').length, crop: document.getElementById('crop-toggle').closest('label').hidden })");
+    const multi = await p.ev("({ err: document.getElementById('pick-errors').textContent, files: document.querySelectorAll('#file-list .ms-file').length, crop: document.getElementById('edit-toggle').closest('label').hidden })");
     check(`${tag} unsupported file gets a clear message`, /not-an-image\.pdf" is not a JPEG, PNG, WebP or HEIC picture/.test(multi.err), multi.err);
     check(`${tag} two pictures listed, crop off`, multi.files === 2 && multi.crop, multi);
     check(`${tag} the button says "Prepare pictures" for several`, await p.ev("document.getElementById('go-btn').textContent") === 'Prepare pictures');
@@ -758,7 +759,7 @@ try {
     check(`${tag} no metadata is said plainly, with no intro or count`, none.empty === 'This file has no metadata. There is nothing hidden to remove.' && none.intro && none.count, none);
     check(`${tag} no metadata: no tier sections at all`, await p.ev("document.querySelectorAll('#meta-groups .ms-tier').length === 0"));
     const plainIdle = await p.pressIdle();
-    check(`${tag} no metadata and no change: no identical copy, and the reason`, plainIdle.results && !plainIdle.links && plainIdle.text === 'Nothing to change yet: this file has no metadata. Choose a crop, size or format.', plainIdle);
+    check(`${tag} no metadata and no change: no identical copy, and the reason`, plainIdle.results && !plainIdle.links && plainIdle.text === 'Nothing to change yet: this file has no metadata. Edit the picture, or choose a size or format.', plainIdle);
     // Only a resize, on a file with nothing to remove: a real change, and still clean.
     await p.ev("(() => { const i = document.getElementById('resize-percent'); i.value = '50'; i.dispatchEvent(new Event('input', { bubbles: true })); })()");
     await p.press();
@@ -1148,7 +1149,7 @@ try {
     await p.shot(`${tag}-1-result`);
 
     // Any change clears the photo's result; Prepare picture then makes a re-saved file without the line.
-    await p.ev("(() => { const t = document.getElementById('crop-toggle'); t.checked = true; t.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('#crop-ratios [data-ratio=\"1:1\"]').click(); })()");
+    await p.ev("(() => { const e = document.getElementById('edit-toggle'); e.checked = true; e.dispatchEvent(new Event('change', { bubbles: true })); const t = document.getElementById('crop-toggle'); t.checked = true; t.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('#crop-ratios [data-ratio=\"1:1\"]').click(); })()");
     await sleep(200);
     cam = await p.ev(CAMERA_STATE);
     check(`${tag} a crop clears the result, as for any picture`, !cam.results && cam.stale, cam);

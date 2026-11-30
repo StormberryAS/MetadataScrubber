@@ -11,7 +11,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!--
     Stormberry Labs - MetadataScrubber
-    Removes hidden information from photos, entirely in the browser.
+    Removes hidden information from photos, entirely on your device.
 
     The policy above is the page's own and is stricter than the one the
     zone sends; browsers enforce both. It forbids every network request
@@ -29,7 +29,7 @@
 
   <!-- Open Graph / Twitter -->
   <meta property="og:title" content="MetadataScrubber | Remove hidden information from photos, on your device" />
-  <meta property="og:description" content="See what a photo reveals, from GPS position to camera serial number, and remove it before you share. JPEG, PNG, WebP and HEIC. Runs entirely in your browser: no uploads, no network, MIT licensed." />
+  <meta property="og:description" content="See what a photo reveals, from GPS position to camera serial number, and remove it before you share. JPEG, PNG, WebP and HEIC. Runs entirely on your device: no uploads, no network, MIT licensed." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://metadata.stormberry.as/" />
   <meta property="og:image" content="https://metadata.stormberry.as/og-image.png" />
@@ -40,12 +40,12 @@
   <meta property="og:locale" content="en_GB" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="MetadataScrubber | Remove hidden information from photos, on your device" />
-  <meta name="twitter:description" content="See what a photo reveals, from GPS position to camera serial number, and remove it before you share. JPEG, PNG, WebP and HEIC. Runs entirely in your browser: no uploads, no network, MIT licensed." />
+  <meta name="twitter:description" content="See what a photo reveals, from GPS position to camera serial number, and remove it before you share. JPEG, PNG, WebP and HEIC. Runs entirely on your device: no uploads, no network, MIT licensed." />
   <meta name="twitter:image" content="https://metadata.stormberry.as/og-image.png" />
 
   <!-- Local Fonts: Inter -->
   <link rel="stylesheet" href="fonts/inter/inter.css?v=868d674e" />
-  <link rel="stylesheet" href="style.css?v=1dbc67b9" />
+  <link rel="stylesheet" href="style.css?v=bf906fbd" />
   <link rel="stylesheet" href="gate.css?v=9f2087d3" />
   <script src="gate.js?v=eff73225" defer></script>
 </head>
@@ -81,9 +81,9 @@
     </section>
 
     <!-- Steps 2 to 5. Hidden until a file is loaded. One column on every
-         screen, in the order a person works: the picture and its crop, what
+         screen, in the order a person works: the picture and its edits, what
          the file reveals, size, format and name, then one button. The button
-         is neutral ("Prepare picture"): a person may only want to crop or
+         is neutral ("Prepare picture"): a person may only want to edit or
          resize, and removing nothing is a valid choice. -->
     <div class="ms-workspace" id="workspace" hidden>
 
@@ -96,6 +96,13 @@
         <div class="ms-preview-wrap" id="preview-wrap">
           <div class="ms-stage" id="stage" hidden>
             <canvas id="preview-canvas" class="ms-preview-canvas" role="img" aria-label="Preview of your picture"></canvas>
+            <!-- Hide parts (1.2.0): the items are drawn on this canvas at the preview's
+                 resolution by the same function that draws them into the new file. The
+                 layer takes the pointer and the keys only while the Hide tool is active. -->
+            <div class="ms-hide-layer" id="hide-layer" hidden tabindex="0" role="application" aria-roledescription="hide parts area" aria-label="Hide parts area" aria-describedby="hide-help hide-readout">
+              <canvas class="ms-hide-canvas" id="hide-canvas" aria-hidden="true"></canvas>
+              <div class="ms-hide-outline" id="hide-outline" hidden></div>
+            </div>
             <div class="ms-crop-layer" id="crop-layer" hidden>
               <div class="ms-crop-box" id="crop-box" tabindex="0" role="application" aria-roledescription="crop frame" aria-label="Crop frame" aria-describedby="crop-help crop-readout">
                 <span class="ms-handle ms-handle-corner" data-handle="nw"></span>
@@ -112,23 +119,102 @@
           <p class="ms-notice" id="preview-missing" data-tier="amber" hidden></p>
           <ul class="ms-file-list" id="file-list" hidden></ul>
         </div>
-        <div class="ms-crop-controls" id="crop-controls">
-          <label class="ms-check-row" for="crop-toggle">
-            <input type="checkbox" id="crop-toggle" />
-            <span>Crop the picture</span>
+        <div class="ms-edit-controls" id="edit-controls">
+          <label class="ms-check-row" for="edit-toggle">
+            <input type="checkbox" id="edit-toggle" />
+            <span>Edit the picture</span>
           </label>
-          <div class="ms-crop-options" id="crop-options" hidden>
-            <div class="ms-chips" role="group" aria-label="Shape of the crop" id="crop-ratios">
-              <button type="button" class="btn btn-secondary ms-chip" data-ratio="free" aria-pressed="true">Free</button>
-              <button type="button" class="btn btn-secondary ms-chip" data-ratio="1:1" aria-pressed="false">1:1</button>
-              <button type="button" class="btn btn-secondary ms-chip" data-ratio="4:5" aria-pressed="false">4:5</button>
-              <button type="button" class="btn btn-secondary ms-chip" data-ratio="16:9" aria-pressed="false">16:9</button>
-              <button type="button" class="btn btn-secondary ms-chip" data-ratio="1.91:1" aria-pressed="false">1.91:1 (LinkedIn)</button>
+          <div class="ms-edit-options" id="edit-options" hidden>
+            <div class="ms-chips" role="group" aria-label="Editing tool" id="edit-tools">
+              <button type="button" class="btn btn-secondary ms-chip" data-tool="crop" aria-pressed="true">Crop</button>
+              <button type="button" class="btn btn-secondary ms-chip" data-tool="hide" aria-pressed="false">Hide parts</button>
             </div>
-            <p class="ms-help" id="crop-help">Drag the frame or its corners. With the keyboard, move to the frame, then use the arrow keys to move it and Shift with the arrow keys to change its size.</p>
-            <p class="ms-readout" id="crop-readout"></p>
+
+            <div class="ms-edit-part" id="crop-part">
+              <label class="ms-check-row" for="crop-toggle">
+                <input type="checkbox" id="crop-toggle" />
+                <span>Crop the picture</span>
+              </label>
+              <div class="ms-crop-options" id="crop-options" hidden>
+                <div class="ms-chips" role="group" aria-label="Shape of the crop" id="crop-ratios">
+                  <button type="button" class="btn btn-secondary ms-chip" data-ratio="free" aria-pressed="true">Free</button>
+                  <button type="button" class="btn btn-secondary ms-chip" data-ratio="1:1" aria-pressed="false">1:1</button>
+                  <button type="button" class="btn btn-secondary ms-chip" data-ratio="4:5" aria-pressed="false">4:5</button>
+                  <button type="button" class="btn btn-secondary ms-chip" data-ratio="16:9" aria-pressed="false">16:9</button>
+                  <button type="button" class="btn btn-secondary ms-chip" data-ratio="1.91:1" aria-pressed="false">1.91:1 (LinkedIn)</button>
+                </div>
+                <p class="ms-help" id="crop-help">Drag the frame or its corners. With the keyboard, move to the frame, then use the arrow keys to move it and Shift with the arrow keys to change its size.</p>
+                <p class="ms-readout" id="crop-readout"></p>
+              </div>
+            </div>
+
+            <!-- Hide parts (1.2.0). Solid shapes, emoji and a brush are painted into the
+                 picture's pixels when the new file is made. No blur and no pixelation, on
+                 purpose: both can be partly undone or recognised. Colours and the emoji
+                 swatches are set from the page's own style sheet (no style attributes). -->
+            <div class="ms-edit-part" id="hide-part" hidden>
+              <div class="ms-chips" role="group" aria-label="What to hide with" id="hide-kinds">
+                <button type="button" class="btn btn-secondary ms-chip" data-kind="rect" aria-pressed="true">Square</button>
+                <button type="button" class="btn btn-secondary ms-chip" data-kind="ellipse" aria-pressed="false">Circle</button>
+                <button type="button" class="btn btn-secondary ms-chip" data-kind="emoji" aria-pressed="false">Emoji</button>
+                <button type="button" class="btn btn-secondary ms-chip" data-kind="brush" aria-pressed="false">Brush</button>
+              </div>
+
+              <div class="ms-hide-field" id="hide-colour-field">
+                <span class="ms-label" id="hide-colour-label">Colour</span>
+                <div class="ms-chips" role="group" aria-labelledby="hide-colour-label" id="hide-swatches">
+                  <button type="button" class="btn btn-secondary ms-chip ms-swatch" data-colour="#000000" aria-pressed="true"><span class="ms-swatch-dot" aria-hidden="true"></span>Black</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-swatch" data-colour="#ffffff" aria-pressed="false"><span class="ms-swatch-dot" aria-hidden="true"></span>White</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-swatch" data-colour="#808080" aria-pressed="false"><span class="ms-swatch-dot" aria-hidden="true"></span>Grey</button>
+                  <span class="ms-other-colour">
+                    <label for="hide-colour-input">Other colour</label>
+                    <input type="color" class="ms-colour" id="hide-colour-input" value="#d62828" />
+                  </span>
+                </div>
+                <p class="ms-readout" id="hide-colour-shown"></p>
+              </div>
+
+              <div class="ms-hide-field" id="hide-emoji-field" hidden>
+                <label class="ms-label" for="hide-emoji">Your emoji</label>
+                <input type="text" class="ms-input ms-input-short" id="hide-emoji" inputmode="text" autocomplete="off" enterkeyhint="done" spellcheck="false" value="🙂" aria-describedby="hide-emoji-error" />
+                <div class="ms-chips" role="group" aria-label="Quick emoji" id="hide-emoji-picks">
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="🙂" aria-label="Smiling face">🙂</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="😎" aria-label="Face with sunglasses">😎</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="🙈" aria-label="See-no-evil monkey">🙈</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="🐱" aria-label="Cat face">🐱</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="🌸" aria-label="Cherry blossom">🌸</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="⭐" aria-label="Star">⭐</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="❤️" aria-label="Red heart">❤️</button>
+                  <button type="button" class="btn btn-secondary ms-chip ms-emoji-pick" data-emoji="👻" aria-label="Ghost">👻</button>
+                </div>
+                <p class="ms-help" id="hide-emoji-help">An emoji's see-through parts let the picture show through.</p>
+                <p class="ms-field-error" id="hide-emoji-error" hidden>Type or paste one emoji.</p>
+              </div>
+
+              <div class="ms-hide-field" id="hide-size-field">
+                <label class="ms-label" for="hide-size">Size</label>
+                <div class="ms-range-row">
+                  <input type="range" class="ms-range" id="hide-size" min="2" max="100" step="1" value="20" />
+                  <span class="ms-readout" id="hide-size-readout"></span>
+                </div>
+              </div>
+
+              <div class="ms-hide-actions">
+                <button type="button" class="btn btn-secondary ms-btn-small" id="hide-add">Add in the centre</button>
+                <button type="button" class="btn btn-secondary ms-btn-small" id="hide-undo" disabled>Undo</button>
+                <button type="button" class="btn btn-secondary ms-btn-small" id="hide-clear" disabled>Remove all</button>
+              </div>
+
+              <p class="ms-help" id="hide-help">Tap or click the picture to add. Drag to move. Pinch or use Size to resize. With the keyboard, use Add in the centre, then the arrow keys to move it and Shift with the arrow keys to resize; Delete removes it. To move another part, press its Select button, then use the arrow keys. A new colour also changes the selected shape or stroke. The brush needs a mouse, a finger or a pen.</p>
+              <p class="ms-readout" id="hide-readout"></p>
+
+              <div class="ms-hide-list-wrap">
+                <h3 class="ms-hide-list-title" id="hide-list-title">Hidden areas (0)</h3>
+                <ul class="ms-hide-list" id="hide-list" aria-labelledby="hide-list-title"></ul>
+              </div>
+            </div>
           </div>
-          <p class="ms-help" id="crop-multi" hidden>Cropping works on one picture at a time. Choose a single picture to crop it.</p>
+          <p class="ms-help" id="edit-multi" hidden>Editing works on one picture at a time. Choose a single picture to edit it.</p>
         </div>
       </section>
 
@@ -509,6 +595,6 @@
     </div>
   </footer>
 
-  <script type="module" src="app.js?v=9eb14d33"></script>
+  <script type="module" src="app.js?v=e10c1f1f"></script>
 </body>
 </html>

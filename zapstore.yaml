@@ -51,9 +51,10 @@ description: |
   - XMP, IPTC and PNG text that stay are always written again in a
     standard form, so their layout cannot carry hidden information.
   - Tick a whole colour at once, or open it to choose single details.
-  - Lossless by default: the picture is not saved again unless you crop,
+  - Lossless by default: the picture is not saved again unless you edit,
     resize, convert or remove a sideways rotation.
-  - Crop, resize and convert JPEG, PNG and WebP when you need to.
+  - Crop, hide parts (shapes, emoji, brush), resize and convert JPEG, PNG and
+    WebP when you need to.
   - Reads the result back, so you see what remains before you share.
   - Neutral file names such as image.public.jpg.
   - Take a photo in the app: a shutter, a front or back switch, a flash
@@ -66,7 +67,7 @@ description: |
     before the app deletes it, and a note under Share reminds you that
     once a picture is online, you cannot take it back.
 
-  JPEG, PNG, WebP and HEIC. HEIC metadata can be removed, but cropping and
+  JPEG, PNG, WebP and HEIC. HEIC metadata can be removed, but editing and
   resizing HEIC are not available in the app, because Android's web engine
   cannot open HEIC pictures.
 
@@ -96,7 +97,7 @@ website: https://metadata.stormberry.as
 # compare link, and all Zapstore showed for 1.0.0 and 1.0.1. A plain text file is used
 # whole. Point it at the changelog of the versionCode being released, and change the
 # number at every release.
-release_notes: ./fastlane/metadata/android/en-US/changelogs/8.txt
+release_notes: ./fastlane/metadata/android/en-US/changelogs/9.txt
 
 # The APK ships no raster icon (the launcher icon is an adaptive-icon XML built
 # from vectors), and a store front-end without a bitmap shows an empty tile. So
@@ -108,11 +109,12 @@ icon: ./fastlane/metadata/android/en-US/images/icon.png
 # 1080x1920. zsp uploads these to Blossom and references them from the app event.
 images:
   - ./fastlane/metadata/android/en-US/images/phoneScreenshots/00-start.png
-  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/01-loaded.png
-  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/02-reveals.png
-  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/03-result.png
-  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/04-save-share.png
-  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/05-camera.png
+  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/01-edit-picture.png
+  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/02-loaded.png
+  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/03-reveals.png
+  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/04-result.png
+  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/05-save-share.png
+  - ./fastlane/metadata/android/en-US/images/phoneScreenshots/06-camera.png
 
 # No release_source: zsp pulls the APK straight from the GitHub release, so the
 # asset URL in the nostr event points at the same signed binary the release page

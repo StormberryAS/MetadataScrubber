@@ -2,6 +2,7 @@
     this one: the explanations are in the source. Edit the TypeScript, never the .js: the build
     refuses to overwrite a hand edit, and its check mode fails on one. */
 import { GROUPS, TIERS, buildExif, detectFormat, insertExif, inspect, privacyWord, scrub } from './src/scrub-core.js?v=ede06fae';
+import { EMOJI_REACH, cleanColour, hideItemBounds, hideItemTouches, holdsPicture, isOneEmoji } from './src/hide.js?v=2b34555f';
 const MIME = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic' };
 const EXT = { jpeg: 'jpg', png: 'png', webp: 'webp', heic: 'heic' };
 const FORMAT_NAME = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP', heic: 'HEIC' };
@@ -34,7 +35,7 @@ const COPY_FAILED = 'The image could not be copied. Save it instead.';
 const CAMERA_BUTTON = 'Take a photo';
 const CAMERA_NOTE = 'Taken in MetadataScrubber: made without a location or device details.';
 const CAMERA_DONE = 'Photo taken. No metadata in it. It is ready to save or share.';
-const CAMERA_IDLE = 'This photo is already your new file, below. To make another version, crop, resize or change the format first.';
+const CAMERA_IDLE = 'This photo is already your new file, below. To make another version, edit, resize or change the format first.';
 const RATIOS = { free: null, '1:1': 1, '4:5': 4 / 5, '16:9': 16 / 9, '1.91:1': 1.91 };
 const RESAVE_QUALITY = { jpeg: 0.92, webp: 0.9 };
 const SIZE_QUALITY = 0.85;
@@ -47,10 +48,31 @@ const PREVIEW_LONG_EDGE = 1600;
 const THUMB_EDGE = 72;
 const SAFE_CANVAS_AREA = 16777216;
 const ROTATION_ID = /^exif:orientation(?::\d+)?$/;
-const HEIC_NO_PREVIEW = 'Preview is not available for HEIC in this browser. Removing metadata still works; cropping, resizing and changing format do not.';
-const OTHER_NO_PREVIEW = 'This browser could not open the picture itself, so there is no preview. Removing metadata still works; cropping, resizing and changing format do not.';
-const DAMAGED_NO_PREVIEW = 'This picture looks damaged or only partly saved, so this browser cannot show it. Removing metadata still works; cropping, resizing and changing format do not.';
-const RESAVE_LINE = 'Cropping, resizing or changing format re-saves the picture.';
+const HEIC_NO_PREVIEW = 'Preview is not available for HEIC in this browser. Removing metadata still works; editing, resizing and changing format do not.';
+const OTHER_NO_PREVIEW = 'This browser could not open the picture itself, so there is no preview. Removing metadata still works; editing, resizing and changing format do not.';
+const DAMAGED_NO_PREVIEW = 'This picture looks damaged or only partly saved, so this browser cannot show it. Removing metadata still works; editing, resizing and changing format do not.';
+const RESAVE_LINE = 'Cropping, hiding parts, resizing or changing format re-saves the picture.';
+const HIDE_SIZE = { min: 2, max: 100, start: 20, step: 1 };
+const HIDE_BRUSH = { min: 0.5, max: 20, start: 4, step: 0.5 };
+const HIDE_COLOURS = { '#000000': 'Black', '#ffffff': 'White', '#808080': 'Grey' };
+const HIDE_EMOJI_FONT = '"Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Twemoji Mozilla", sans-serif';
+const HIDE_KIND_NAME = { rect: 'Square', ellipse: 'Circle', emoji: 'Emoji', stroke: 'Brush stroke' };
+const EMOJI_MESSAGE = 'Type or paste one emoji.';
+const EMOJI_NOT_DRAWN = 'This device has no picture for that emoji. Choose another one.';
+const HIDE_UNDO_LIMIT = 60;
+const PROBE_SAMPLES = 2500;
+const PROBE_ERODE = 2;
+const PROBE_FAR = 96;
+const PROBE_TOLERANCE = {
+    png: { solid: 2, emoji: 2 },
+    jpeg: { solid: 20, emoji: 32 },
+    webp: { solid: 20, emoji: 32 },
+};
+const PROBE_FAR_SHARE = 0.01;
+const EMOJI_BLANK_MIN_PX = 4;
+const EMOJI_CHECK_MIN_PX = 24;
+const HIDE_EMOJI_BLANK = 'An emoji in the picture could not be drawn on this device, so the new file is not offered. Delete that emoji or choose another one.';
+const HIDE_CHECK_FAILED = 'The hidden parts could not be confirmed in the new file, so it is not offered. Try again, or choose PNG.';
 const ORIENT_TEST_TIFF = new Uint8Array([0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
 const $ = ((id) => document.getElementById(id));
 function h(tag, props, ...kids) {
@@ -165,11 +187,27 @@ function decodeAppliesRotation(format) {
     }
     return orientationTests[format];
 }
+function newHideState() {
+    return {
+        tool: 'crop',
+        kind: 'rect',
+        colour: '#000000',
+        emoji: '🙂',
+        size: HIDE_SIZE.start,
+        brush: HIDE_BRUSH.start,
+        items: [],
+        selected: -1,
+        undo: [],
+        draft: null,
+    };
+}
 const state = {
     entries: [],
     rows: [],
     selected: new Set(),
     crop: { on: false, ratio: 'free', rect: null },
+    edit: { on: false },
+    hide: newHideState(),
     results: [],
     urls: [],
     busy: false,
@@ -233,7 +271,7 @@ async function loadFiles(fileList, { camera = false } = {}) {
     state.entries = entries;
     state.rows = mergeRows(entries);
     state.selected = defaultIds();
-    state.crop = { on: false, ratio: 'free', rect: null };
+    resetEditState();
     renderWorkspace();
     if (camera && files.length === 1 && !errors.length && cameraClean(entries[0])) {
         showCameraResult(entries[0]);
@@ -422,9 +460,8 @@ function renderPreview() {
     const missing = $('preview-missing');
     const list = $('file-list');
     const entry = current();
+    $('edit-toggle').checked = false;
     $('crop-toggle').checked = false;
-    $('crop-options').hidden = true;
-    $('crop-layer').hidden = true;
     if (entry) {
         $('file-summary').textContent = fileFacts(entry);
         list.hidden = true;
@@ -440,6 +477,8 @@ function renderPreview() {
             ctx.clearRect(0, 0, size.w, size.h);
             drawRegion(ctx, entry, entry.bitmap, fullRegion(entry), size.w, size.h);
             canvas.classList.toggle('is-pixelated', size.w < 400 && size.h < 400);
+            $('hide-canvas').width = size.w;
+            $('hide-canvas').height = size.h;
             layoutStage();
         }
         else {
@@ -447,9 +486,10 @@ function renderPreview() {
             missing.hidden = false;
             missing.textContent = entry.format === 'heic' ? HEIC_NO_PREVIEW : looksDamaged(entry) ? DAMAGED_NO_PREVIEW : OTHER_NO_PREVIEW;
         }
-        $('crop-controls').hidden = false;
-        $('crop-toggle').closest('label').hidden = !entry.bitmap;
-        $('crop-multi').hidden = true;
+        $('edit-toggle').closest('label').hidden = !entry.bitmap;
+        $('edit-multi').hidden = true;
+        syncEditUi();
+        refreshHideUi();
         return;
     }
     stage.hidden = true;
@@ -458,7 +498,7 @@ function renderPreview() {
     const undecodable = state.entries.filter((e) => !e.decodable);
     missing.hidden = !undecodable.length;
     missing.textContent = undecodable.length
-        ? `${plural(undecodable.length, 'picture cannot', 'pictures cannot')} be opened by this browser, so only their metadata can be removed. Cropping, resizing and changing format do not work for ${undecodable.length === 1 ? 'it' : 'them'}.`
+        ? `${plural(undecodable.length, 'picture cannot', 'pictures cannot')} be opened by this browser, so only their metadata can be removed. Editing, resizing and changing format do not work for ${undecodable.length === 1 ? 'it' : 'them'}.`
         : '';
     list.hidden = false;
     list.replaceChildren(...state.entries.map((e, i) => {
@@ -466,9 +506,9 @@ function renderPreview() {
         const thumb = e.thumb || h('span', { class: 'ms-thumb ms-thumb-none', 'aria-hidden': 'true', text: FORMAT_NAME[e.format] });
         return h('li', { class: 'ms-file' }, thumb, h('div', { class: 'ms-file-text' }, h('p', { class: 'ms-file-name' }, h('span', { class: 'ms-file-number', text: `Picture ${i + 1}: ` }), e.file.name), h('p', { class: 'ms-file-meta', text: `${fileFacts(e)}. ${e.info.items.length ? `${plural(e.info.items.length, 'detail', 'details')}, ${fmtInt(reds)} red.` : 'No metadata.'}` })));
     }));
-    $('crop-controls').hidden = false;
-    $('crop-toggle').closest('label').hidden = true;
-    $('crop-multi').hidden = false;
+    $('edit-toggle').closest('label').hidden = true;
+    $('edit-multi').hidden = false;
+    syncEditUi();
 }
 function layoutStage() {
     const entry = current();
@@ -636,9 +676,9 @@ function renderEditAvailability() {
         if (heic && single())
             note.textContent = 'This browser cannot open HEIC pictures, so the size and format cannot be changed here. Removing metadata still works.';
         else if (single())
-            note.textContent = 'This browser cannot open this picture, so it can only have its metadata removed. Cropping, resizing and changing format do not work here.';
+            note.textContent = 'This browser cannot open this picture, so it can only have its metadata removed. Editing, resizing and changing format do not work here.';
         else
-            note.textContent = 'This browser cannot open these pictures, so they can only have their metadata removed. Cropping, resizing and changing format do not work here.';
+            note.textContent = 'This browser cannot open these pictures, so they can only have their metadata removed. Editing, resizing and changing format do not work here.';
         document.querySelector('input[name="resize"][value="none"]').checked = true;
         $('format-select').value = 'same';
     }
@@ -693,11 +733,13 @@ function readOptions() {
     }
     const format = $('format-select').value;
     const background = $('background-input').value || '#ffffff';
-    const cropOn = single() && state.crop.on && !!state.crop.rect;
+    const editing = single() && state.edit.on;
+    const cropOn = editing && state.crop.on && !!state.crop.rect;
     return {
         resize, format, background, cropOn, error, field,
         selected: new Set(state.selected),
         cropRect: cropOn ? { ...state.crop.rect } : null,
+        hide: editing ? cloneItems(state.hide.items) : [],
     };
 }
 function cropRegion(entry, opts) {
@@ -721,6 +763,9 @@ function planEntry(entry, opts, webpOk) {
     let bake = (info.orientation || 1) !== 1 && rotationIds.some((id) => remove.has(id));
     const crop = cropRegion(entry, opts);
     const region = crop || fullRegion(entry);
+    const hideAll = entry === current() ? opts.hide : [];
+    const hide = hideAll.filter((it) => hideItemTouches(it, region));
+    const hideOutside = hideAll.length - hide.length;
     let scale = 1;
     if (opts.resize.mode === 'percent' && opts.resize.value)
         scale = Math.min(1, opts.resize.value / 100);
@@ -739,10 +784,10 @@ function planEntry(entry, opts, webpOk) {
             bake = false;
             warnings.push('This browser cannot open the picture, so its rotation setting was kept to keep it the right way up.');
         }
-        if (crop || resized || convert || sizeLimit) {
-            warnings.push('This browser cannot open the picture, so it was not cropped, resized or converted. Only the metadata was removed.');
+        if (crop || resized || convert || sizeLimit || hideAll.length) {
+            warnings.push('This browser cannot open the picture, so it was not edited, resized or converted. Only the metadata was removed.');
         }
-        return { remove, region, bake: false, crop: null, resized: false, convert: false, resave: false, sizeLimit: null, scale: 1, outW: region.w, outH: region.h, enc: entry.format, warnings, notes, decodable: false };
+        return { remove, region, bake: false, crop: null, resized: false, convert: false, resave: false, sizeLimit: null, scale: 1, outW: region.w, outH: region.h, enc: entry.format, warnings, notes, decodable: false, hide: [], hideOutside: 0 };
     }
     let enc = wanted;
     if (enc === 'heic') {
@@ -753,8 +798,8 @@ function planEntry(entry, opts, webpOk) {
         enc = 'png';
         notes.push('This browser cannot save WebP, so the re-saved picture is a PNG.');
     }
-    const resave = bake || !!crop || resized || convert;
-    return { remove, region, bake, crop, resized, convert, resave, sizeLimit, scale, outW, outH, enc, warnings, notes, decodable: true };
+    const resave = bake || !!crop || resized || convert || hide.length > 0;
+    return { remove, region, bake, crop, resized, convert, resave, sizeLimit, scale, outW, outH, enc, warnings, notes, decodable: true, hide, hideOutside };
 }
 function changesNothing(entry, plan) {
     if (plan.remove.size || plan.resave || (entry.info && entry.info.normalise))
@@ -771,8 +816,8 @@ function nothingMessage(plans) {
     const fits = plans.some((p) => p.sizeLimit);
     if (!hasItems && !editable) {
         return many
-            ? 'Nothing to change: these files have no metadata, and this browser cannot crop, resize or convert them.'
-            : 'Nothing to change: this file has no metadata, and this browser cannot crop, resize or convert it.';
+            ? 'Nothing to change: these files have no metadata, and this browser cannot edit, resize or convert them.'
+            : 'Nothing to change: this file has no metadata, and this browser cannot edit, resize or convert it.';
     }
     const facts = [];
     if (!hasItems)
@@ -780,8 +825,8 @@ function nothingMessage(plans) {
     if (fits)
         facts.push(many ? 'the pictures are already under the size limit' : 'the picture is already under the size limit');
     const choose = fits
-        ? (many ? 'choose a smaller size or another format' : 'choose a crop, a smaller size or another format')
-        : (many ? 'choose a size or format' : 'choose a crop, size or format');
+        ? (many ? 'choose a smaller size or another format' : 'edit the picture, or choose a smaller size or another format')
+        : (many ? 'choose a size or format' : 'edit the picture, or choose a size or format');
     const asks = [hasItems ? 'tick something to remove' : null, editable ? choose : null].filter(Boolean).join(', or ');
     if (!facts.length)
         return `Nothing to change yet: ${asks}.`;
@@ -820,6 +865,14 @@ function refreshDerived() {
     if (plans.some((p) => p.crop)) {
         const p = plans.find((x) => x.crop);
         items.push(`Cropped to ${fmtDims(p.crop.w, p.crop.h)}.`);
+    }
+    if (plans.some((p) => p.hide.length)) {
+        const n = plans[0].hide.length;
+        items.push(`Hidden: ${plural(n, 'part is', 'parts are')} painted over in the picture itself.`);
+    }
+    if (plans.some((p) => p.hideOutside)) {
+        const n = plans[0].hideOutside;
+        items.push(`${plural(n, 'hidden part is', 'hidden parts are')} outside the crop, so ${n === 1 ? 'it changes' : 'they change'} nothing.`);
     }
     if (plans.some((p) => p.resized)) {
         if (single())
@@ -948,7 +1001,7 @@ function nearestWorkable(w, h) {
     }
     return null;
 }
-function makeCanvas(w, h) {
+function makeCanvas(w, h, readBack = false) {
     if (w * h > SAFE_CANVAS_AREA || w > 16384 || h > 16384) {
         if (!canvasWorks(w, h))
             throw new TooBig(w, h, nearestWorkable(w, h));
@@ -956,10 +1009,218 @@ function makeCanvas(w, h) {
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d', { colorSpace: 'srgb' }) || canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: readBack }) || canvas.getContext('2d');
     if (!ctx || canvas.width !== w || canvas.height !== h)
         throw new TooBig(w, h, nearestWorkable(w, h));
     return { canvas, ctx };
+}
+function drawHideItems(ctx, items, region, sx, sy) {
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.imageSmoothingEnabled = true;
+    for (const item of items) {
+        if (item.kind === 'emoji') {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.font = `${Math.max(1, item.size * ((sx + sy) / 2))}px ${HIDE_EMOJI_FONT}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#000000';
+            ctx.fillText(item.emoji, (item.cx - region.x) * sx, (item.cy - region.y) * sy);
+            continue;
+        }
+        ctx.setTransform(sx, 0, 0, sy, -region.x * sx, -region.y * sy);
+        const colour = cleanColour(item.colour) || '#000000';
+        ctx.fillStyle = colour;
+        ctx.strokeStyle = colour;
+        if (item.kind === 'stroke') {
+            if (item.points.length === 1) {
+                ctx.beginPath();
+                ctx.arc(item.points[0].x, item.points[0].y, item.width / 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            else if (item.points.length > 1) {
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = item.width;
+                ctx.beginPath();
+                ctx.moveTo(item.points[0].x, item.points[0].y);
+                for (const pt of item.points.slice(1))
+                    ctx.lineTo(pt.x, pt.y);
+                ctx.stroke();
+            }
+        }
+        else if (item.kind === 'rect') {
+            ctx.fillRect(item.x, item.y, item.w, item.h);
+        }
+        else {
+            ctx.beginPath();
+            ctx.ellipse(item.x + item.w / 2, item.y + item.h / 2, Math.abs(item.w) / 2, Math.abs(item.h) / 2, 0, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+    ctx.restore();
+}
+function hideProbe(ctx, items, region, tw, th, lossy) {
+    const sx = tw / region.w;
+    const sy = th / region.h;
+    const probed = [];
+    let skipped = 0;
+    for (const item of items) {
+        const b = hideItemBounds(item);
+        const rx0 = Math.floor((b.x0 - region.x) * sx);
+        const ry0 = Math.floor((b.y0 - region.y) * sy);
+        const rx1 = Math.ceil((b.x1 - region.x) * sx);
+        const ry1 = Math.ceil((b.y1 - region.y) * sy);
+        const x0 = Math.max(0, rx0);
+        const y0 = Math.max(0, ry0);
+        const x1 = Math.min(tw, rx1);
+        const y1 = Math.min(th, ry1);
+        if (x1 <= x0 || y1 <= y0) {
+            skipped += 1;
+            continue;
+        }
+        const w = x1 - x0;
+        const ht = y1 - y0;
+        const mask = document.createElement('canvas');
+        mask.width = w;
+        mask.height = ht;
+        const mctx = mask.getContext('2d', { willReadFrequently: true });
+        if (!mctx)
+            throw new Error('This browser could not check the hidden parts.');
+        const white = item.kind === 'emoji' ? item : { ...item, colour: '#ffffff' };
+        drawHideItems(mctx, [white], { x: region.x + x0 / sx, y: region.y + y0 / sy }, sx, sy);
+        const covered = mctx.getImageData(0, 0, w, ht).data;
+        const drawn = ctx.getImageData(x0, y0, w, ht).data;
+        releaseCanvas(mask);
+        let drewAnything = false;
+        const full = new Uint8Array(w * ht);
+        for (let i = 3, p = 0; i < covered.length; i += 4, p++) {
+            if (covered[i])
+                drewAnything = true;
+            if (covered[i] === 255 && drawn[i] === 255)
+                full[p] = 1;
+        }
+        const emojiPx = item.kind === 'emoji' ? item.size * ((sx + sy) / 2) : 0;
+        if (!drewAnything && emojiPx >= EMOJI_BLANK_MIN_PX)
+            throw new Error(HIDE_EMOJI_BLANK);
+        if (lossy && item.kind === 'emoji' && emojiPx < EMOJI_CHECK_MIN_PX) {
+            skipped += 1;
+            continue;
+        }
+        const clip = { l: rx0 <= 0, t: ry0 <= 0, r: rx1 >= tw, b: ry1 >= th };
+        const keep = lossy ? erodeCovered(full, w, ht, clip) : full;
+        let count = 0;
+        for (let p = 0; p < keep.length; p++)
+            count += keep[p];
+        if (!count) {
+            skipped += 1;
+            continue;
+        }
+        const stride = Math.ceil(count / PROBE_SAMPLES);
+        const at = [];
+        const rgb = [];
+        let seen = 0;
+        for (let p = 0; p < keep.length; p++) {
+            if (!keep[p])
+                continue;
+            if (seen % stride === 0) {
+                at.push(p);
+                rgb.push(drawn[p * 4], drawn[p * 4 + 1], drawn[p * 4 + 2]);
+            }
+            seen += 1;
+        }
+        probed.push({ x: x0, y: y0, w, h: ht, at: Uint32Array.from(at), rgb: Uint8Array.from(rgb), emoji: item.kind === 'emoji' });
+    }
+    return { items: probed, skipped };
+}
+function erodeCovered(full, w, h, clip) {
+    for (let radius = PROBE_ERODE; radius >= 1; radius--) {
+        const across = erodeLines(full, w, h, radius, clip.l, clip.r, true);
+        const out = erodeLines(across, w, h, radius, clip.t, clip.b, false);
+        if (out.includes(1))
+            return out;
+    }
+    return new Uint8Array(w * h);
+}
+function erodeLines(src, w, h, radius, padStart, padEnd, alongRows) {
+    const out = new Uint8Array(w * h);
+    const lines = alongRows ? h : w;
+    const len = alongRows ? w : h;
+    const step = alongRows ? 1 : w;
+    const first = (line) => (alongRows ? line * w : line);
+    const zeros = new Int32Array(len + 2 * radius + 1);
+    for (let line = 0; line < lines; line++) {
+        const base = first(line);
+        for (let i = 0; i < len + 2 * radius; i++) {
+            const pos = i - radius;
+            let isZero;
+            if (pos < 0)
+                isZero = padStart ? 0 : 1;
+            else if (pos >= len)
+                isZero = padEnd ? 0 : 1;
+            else
+                isZero = src[base + pos * step] ? 0 : 1;
+            zeros[i + 1] = zeros[i] + isZero;
+        }
+        for (let pos = 0; pos < len; pos++) {
+            if (zeros[pos + 2 * radius + 1] - zeros[pos] === 0)
+                out[base + pos * step] = 1;
+        }
+    }
+    return out;
+}
+async function checkHidden(blob, probe, width, height, format) {
+    const bad = { ok: false, checked: 0, skipped: probe.skipped, worst: Infinity, over: 1 };
+    let bmp;
+    try {
+        bmp = await createImageBitmap(blob);
+    }
+    catch {
+        return bad;
+    }
+    try {
+        if (bmp.width !== width || bmp.height !== height)
+            return bad;
+        const limits = PROBE_TOLERANCE[format] ?? PROBE_TOLERANCE.png;
+        let worst = 0;
+        let pass = true;
+        let over = 0;
+        for (const item of probe.items) {
+            const c = document.createElement('canvas');
+            c.width = item.w;
+            c.height = item.h;
+            const cctx = c.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+            if (!cctx)
+                return bad;
+            cctx.drawImage(bmp, item.x, item.y, item.w, item.h, 0, 0, item.w, item.h);
+            const got = cctx.getImageData(0, 0, item.w, item.h).data;
+            releaseCanvas(c);
+            const sum = [0, 0, 0];
+            let far = 0;
+            for (let k = 0; k < item.at.length; k++) {
+                const o = item.at[k] * 4;
+                let most = 0;
+                for (let ch = 0; ch < 3; ch++) {
+                    const d = Math.abs(got[o + ch] - item.rgb[k * 3 + ch]);
+                    sum[ch] += d;
+                    if (d > most)
+                        most = d;
+                }
+                if (most > PROBE_FAR)
+                    far += 1;
+            }
+            const mean = Math.max(...sum.map((v) => v / item.at.length));
+            worst = Math.max(worst, mean);
+            over = Math.max(over, far / item.at.length);
+            if (mean > (item.emoji ? limits.emoji : limits.solid) || far / item.at.length > PROBE_FAR_SHARE)
+                pass = false;
+        }
+        return { ok: pass, checked: probe.items.length, skipped: probe.skipped, worst, over };
+    }
+    finally {
+        bmp.close();
+    }
 }
 function makeEncoder(entry, plan, bitmap, opts) {
     const kept = entry.info.items.filter((it) => !plan.remove.has(it.id)).map((it) => it.id);
@@ -974,12 +1235,17 @@ function makeEncoder(entry, plan, bitmap, opts) {
         const key = `${tw}x${th}@${quality}`;
         if (cache.has(key))
             return cache.get(key);
-        const { canvas, ctx } = makeCanvas(tw, th);
+        const { canvas, ctx } = makeCanvas(tw, th, plan.hide.length > 0);
         if (fill) {
             ctx.fillStyle = fill;
             ctx.fillRect(0, 0, tw, th);
         }
         drawRegion(ctx, entry, bitmap, region, tw, th);
+        let probe;
+        if (plan.hide.length) {
+            drawHideItems(ctx, plan.hide, region, tw / region.w, th / region.h);
+            probe = hideProbe(ctx, plan.hide, region, tw, th, plan.enc !== 'png');
+        }
         const blob = await canvasBlob(canvas, MIME[plan.enc], quality);
         releaseCanvas(canvas);
         if (!blob || blob.type !== MIME[plan.enc]) {
@@ -994,7 +1260,7 @@ function makeEncoder(entry, plan, bitmap, opts) {
         const extra = after.items.filter((it) => plan.remove.has(it.id) || !sourceIds.has(it.id)).map((it) => it.id);
         if (extra.length)
             bytes = (await scrub(bytes, extra)).bytes;
-        const result = { bytes, width: tw, height: th, quality: plan.enc === 'png' ? null : quality, scale };
+        const result = { bytes, width: tw, height: th, quality: plan.enc === 'png' ? null : quality, scale, probe };
         cache.set(key, result);
         return result;
     };
@@ -1063,6 +1329,7 @@ async function processEntry(entry, opts, webpOk) {
     const notes = [...plan.notes];
     const warnings = [...plan.warnings];
     let out = null;
+    let probe;
     if (!plan.resave) {
         const res = await scrub(entry.bytes, plan.remove);
         warnings.push(...res.warnings);
@@ -1094,6 +1361,7 @@ async function processEntry(entry, opts, webpOk) {
                 r = await encode(plan.scale, RESAVE_QUALITY[plan.enc]);
             }
             out = { bytes: r.bytes, format: plan.enc, width: r.width, height: r.height, quality: r.quality, lossless: false };
+            probe = r.probe;
             if (plan.bake)
                 notes.push('The picture was turned the right way up in its pixels, because its rotation setting was removed.');
         }
@@ -1103,6 +1371,22 @@ async function processEntry(entry, opts, webpOk) {
         }
     }
     const readback = await inspect(out.bytes);
+    let hideCheck;
+    if (plan.hide.length) {
+        const holders = readback.items.filter((it) => holdsPicture(it.id));
+        if (holders.length)
+            throw new Error(`The new file holds a picture inside it (${listText([...new Set(holders.map((it) => it.label))])}), so it is not offered. Try again, or choose PNG.`);
+        if (!probe || out.lossless)
+            throw new Error(HIDE_CHECK_FAILED);
+        const seen = await checkHidden(new Blob([out.bytes], { type: MIME[out.format] }), probe, out.width, out.height, out.format);
+        if (!seen.ok)
+            throw new Error(HIDE_CHECK_FAILED);
+        hideCheck = { checked: seen.checked, skipped: seen.skipped, worst: seen.worst, over: seen.over };
+        if (seen.checked)
+            notes.push(`Hidden parts checked in the new file: ${fmtInt(seen.checked)} of ${fmtInt(seen.checked)} match what you drew.`);
+        if (seen.skipped)
+            notes.push(`${plural(seen.skipped, 'hidden part is', 'hidden parts are')} too small in the new file to be checked.`);
+    }
     if (!out.lossless) {
         const present = new Set(readback.items.map((it) => it.id));
         const lost = entry.info.items.filter((it) => !plan.remove.has(it.id) && !present.has(it.id));
@@ -1110,7 +1394,7 @@ async function processEntry(entry, opts, webpOk) {
         if (lost.length)
             notes.push(`You kept these, but re-saving the picture left them out: ${listText([...new Set(lost.map(named))])}.`);
     }
-    return { ...out, readback, word: privacyWord(readback.items), notes, warnings };
+    return { ...out, readback, word: privacyWord(readback.items), notes, warnings, hideCheck };
 }
 async function run() {
     if (state.busy || !state.entries.length)
@@ -1267,7 +1551,7 @@ function renderResult(r) {
     }
     if (many && !items.length)
         readback = h('p', { class: 'ms-notice', dataset: { tier: 'green' }, text: `${remainsTitle}: nothing. No metadata remains.` });
-    const article = h('article', { class: 'ms-result', 'aria-labelledby': headId }, h('div', { class: 'ms-result-head' }, single() ? h('canvas', { class: 'ms-result-preview', 'aria-hidden': 'true', hidden: true }) : null, h('div', { class: 'ms-result-main' }, many ? h('p', { class: 'ms-result-from', text: `Picture ${r.index + 1}, from ${r.entry.file.name}` }) : null, h('h3', { class: 'ms-result-title', id: headId }, h('span', { class: 'ms-result-name', text: name })), h('p', { class: 'ms-result-facts', text: facts.join(' ') }), h('div', { class: 'ms-word-row', dataset: { tier: info.tier } }, h('span', { class: 'tier-badge ms-word', dataset: { tier: info.tier }, text: r.word }), h('span', { class: 'ms-word-text', text: info.text })), r.word === 'custom' && hasRed ? h('p', { class: 'ms-word-warning', text: CUSTOM_WARNING }) : null, keptOnlyGainMap ? h('p', { class: 'ms-word-note', text: GAIN_MAP_KEPT_NOTE }) : null, r.camera ? h('p', { class: 'ms-word-note ms-camera-note', text: CAMERA_NOTE }) : null, link, renderShare(r, blob))), notes.length ? h('ul', { class: 'ms-notes' }, notes.map((n) => h('li', { class: 'ms-note', dataset: n.tier ? { tier: n.tier } : null, text: n.t }))) : null, readback);
+    const article = h('article', { class: 'ms-result', 'aria-labelledby': headId, dataset: r.hideCheck ? { hideChecked: String(r.hideCheck.checked), hideSkipped: String(r.hideCheck.skipped), hideWorst: r.hideCheck.worst.toFixed(2), hideOver: r.hideCheck.over.toFixed(4) } : null }, h('div', { class: 'ms-result-head' }, single() ? h('canvas', { class: 'ms-result-preview', 'aria-hidden': 'true', hidden: true }) : null, h('div', { class: 'ms-result-main' }, many ? h('p', { class: 'ms-result-from', text: `Picture ${r.index + 1}, from ${r.entry.file.name}` }) : null, h('h3', { class: 'ms-result-title', id: headId }, h('span', { class: 'ms-result-name', text: name })), h('p', { class: 'ms-result-facts', text: facts.join(' ') }), h('div', { class: 'ms-word-row', dataset: { tier: info.tier } }, h('span', { class: 'tier-badge ms-word', dataset: { tier: info.tier }, text: r.word }), h('span', { class: 'ms-word-text', text: info.text })), r.word === 'custom' && hasRed ? h('p', { class: 'ms-word-warning', text: CUSTOM_WARNING }) : null, keptOnlyGainMap ? h('p', { class: 'ms-word-note', text: GAIN_MAP_KEPT_NOTE }) : null, r.camera ? h('p', { class: 'ms-word-note ms-camera-note', text: CAMERA_NOTE }) : null, link, renderShare(r, blob))), notes.length ? h('ul', { class: 'ms-notes' }, notes.map((n) => h('li', { class: 'ms-note', dataset: n.tier ? { tier: n.tier } : null, text: n.t }))) : null, readback);
     if (single())
         drawResultPreview(article.querySelector('.ms-result-preview'), blob);
     return article;
@@ -1475,6 +1759,43 @@ function choicesChanged() {
     }
     refreshDerived();
 }
+function resetEditState() {
+    state.crop = { on: false, ratio: 'free', rect: null };
+    state.edit = { on: false };
+    state.hide = newHideState();
+    undoTag = '';
+    hideGesture = null;
+    hidePointers.clear();
+    clearTimeout(hideAnnounceTimer);
+    $('hide-emoji').value = state.hide.emoji;
+    $('hide-colour-input').value = '#d62828';
+}
+function setEditOn(on) {
+    const entry = current();
+    state.edit.on = on && !!entry && !!entry.bitmap;
+    syncEditUi();
+    choicesChanged();
+}
+function setTool(tool) {
+    state.hide.tool = tool;
+    syncEditUi();
+    refreshHideUi();
+}
+function syncEditUi() {
+    const on = state.edit.on && !!current();
+    const tool = state.hide.tool;
+    $('edit-options').hidden = !on;
+    $('crop-part').hidden = tool !== 'crop';
+    $('hide-part').hidden = tool !== 'hide';
+    $('crop-options').hidden = !state.crop.on;
+    $('crop-layer').hidden = !(on && state.crop.on);
+    $('crop-layer').inert = tool !== 'crop';
+    $('hide-layer').hidden = !on;
+    $('hide-layer').inert = tool !== 'hide';
+    $('stage').dataset.tool = tool;
+    for (const btn of document.querySelectorAll('#edit-tools [data-tool]'))
+        btn.setAttribute('aria-pressed', String(btn.dataset.tool === tool));
+}
 function cropMin(entry) {
     return Math.max(1, Math.min(MIN_EDGE, entry.w, entry.h));
 }
@@ -1518,10 +1839,9 @@ function placeCropBox() {
 function setCropOn(on) {
     const entry = current();
     state.crop.on = on && !!entry && !!entry.bitmap;
-    $('crop-options').hidden = !state.crop.on;
-    $('crop-layer').hidden = !state.crop.on;
     if (state.crop.on && !state.crop.rect)
         applyRatio(state.crop.ratio);
+    syncEditUi();
     choicesChanged();
 }
 function applyRatio(id) {
@@ -1641,6 +1961,684 @@ function onCropKey(ev) {
     clearTimeout(cropAnnounceTimer);
     cropAnnounceTimer = setTimeout(() => announce($('crop-readout').textContent), 400);
 }
+let hideGesture = null;
+const hidePointers = new Map();
+let undoTag = '';
+let undoAt = 0;
+let hideAnnounceTimer = 0;
+let hideListKey = '';
+const cloneItem = (it) => (it.kind === 'stroke' ? { ...it, points: it.points.map((pt) => ({ ...pt })) } : { ...it });
+const cloneItems = (items) => items.map(cloneItem);
+const shortSide = (entry) => Math.min(entry.w, entry.h);
+const hideSizeBox = () => (state.hide.kind === 'brush' ? HIDE_BRUSH : HIDE_SIZE);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const isShape = (it) => !!it && it.kind !== 'stroke';
+function itemCentre(it) {
+    return it.kind === 'emoji' ? { x: it.cx, y: it.cy } : { x: it.x + it.w / 2, y: it.y + it.h / 2 };
+}
+function moveItemTo(it, centre) {
+    const entry = current();
+    const c = entry ? { x: clamp(centre.x, 0, entry.w), y: clamp(centre.y, 0, entry.h) } : centre;
+    if (it.kind === 'emoji') {
+        it.cx = c.x;
+        it.cy = c.y;
+    }
+    else {
+        it.x = c.x - it.w / 2;
+        it.y = c.y - it.h / 2;
+    }
+}
+function itemPx(it) {
+    return it.kind === 'emoji' ? it.size : Math.max(it.w, it.h);
+}
+function setItemPx(it, px) {
+    const c = itemCentre(it);
+    if (it.kind === 'emoji') {
+        it.size = px;
+        return;
+    }
+    const k = px / Math.max(1, Math.max(it.w, it.h));
+    it.w *= k;
+    it.h *= k;
+    it.x = c.x - it.w / 2;
+    it.y = c.y - it.h / 2;
+}
+function sizeLimitsPx(entry) {
+    const short = shortSide(entry);
+    return { min: Math.max(1, (short * HIDE_SIZE.min) / 100), max: (short * HIDE_SIZE.max) / 100 };
+}
+function pctOfShort(entry, px) {
+    return (px / shortSide(entry)) * 100;
+}
+function hideLabels(items) {
+    const seen = {};
+    return items.map((it) => {
+        const key = it.kind === 'emoji' ? `emoji ${it.emoji}` : it.kind;
+        seen[key] = (seen[key] || 0) + 1;
+        const n = seen[key];
+        if (it.kind === 'emoji')
+            return `Emoji ${it.emoji}${n > 1 ? ` ${n}` : ''}`;
+        return `${HIDE_KIND_NAME[it.kind]} ${n}`;
+    });
+}
+function hideUndoPush(tag = '') {
+    const now = Date.now();
+    if (tag && tag === undoTag && now - undoAt < 700) {
+        undoAt = now;
+        return;
+    }
+    undoTag = tag;
+    undoAt = now;
+    const stack = state.hide.undo;
+    stack.push({ items: cloneItems(state.hide.items), selected: state.hide.selected });
+    if (stack.length > HIDE_UNDO_LIMIT)
+        stack.shift();
+}
+function hideChanged() {
+    refreshHideUi();
+    choicesChanged();
+}
+function hideAnnounceLater() {
+    clearTimeout(hideAnnounceTimer);
+    hideAnnounceTimer = setTimeout(() => announce($('hide-readout').textContent), 400);
+}
+function hideSelect(index) {
+    const entry = current();
+    const h = state.hide;
+    h.selected = index >= 0 && index < h.items.length ? index : -1;
+    const it = h.items[h.selected];
+    if (entry && isShape(it))
+        h.size = clamp(Math.round(pctOfShort(entry, itemPx(it))), HIDE_SIZE.min, HIDE_SIZE.max);
+    refreshHideUi();
+}
+function hideAdd(item) {
+    hideUndoPush();
+    state.hide.items.push(item);
+    state.hide.selected = state.hide.items.length - 1;
+    state.hide.draft = null;
+    hideChanged();
+}
+function newShape(kind, centre, px) {
+    return { kind, x: centre.x - px / 2, y: centre.y - px / 2, w: px, h: px, colour: state.hide.colour };
+}
+function glyphSignature(text) {
+    const side = 48;
+    const canvas = document.createElement('canvas');
+    canvas.width = side;
+    canvas.height = side;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx)
+        return 'none';
+    ctx.font = `${side * 0.7}px ${HIDE_EMOJI_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#000000';
+    ctx.fillText(text, side / 2, side / 2);
+    const data = ctx.getImageData(0, 0, side, side).data;
+    releaseCanvas(canvas);
+    let count = 0;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) {
+        if (!data[i + 3])
+            continue;
+        count += 1;
+        sum = (sum * 31 + data[i] + data[i + 1] * 3 + data[i + 2] * 7 + data[i + 3] * 11) >>> 0;
+    }
+    return `${count}:${sum}`;
+}
+const EMOJI_UNASSIGNED = ['\u{1FAFF}', '\u{1FFFD}'];
+const emojiDrawn = new Map();
+function emojiDraws(text) {
+    const known = emojiDrawn.get(text);
+    if (known !== undefined)
+        return known;
+    let ok = true;
+    try {
+        const sig = glyphSignature(text);
+        ok = sig !== 'none' && !sig.startsWith('0:') && !EMOJI_UNASSIGNED.some((u) => glyphSignature(u) === sig);
+    }
+    catch {
+        ok = false;
+    }
+    emojiDrawn.set(text, ok);
+    return ok;
+}
+function currentEmoji() {
+    const text = $('hide-emoji').value.trim();
+    const isEmoji = isOneEmoji(text);
+    const ok = isEmoji && emojiDraws(text);
+    $('hide-emoji-error').hidden = ok;
+    $('hide-emoji-error').textContent = isEmoji ? EMOJI_NOT_DRAWN : EMOJI_MESSAGE;
+    $('hide-emoji').setAttribute('aria-invalid', String(!ok));
+    if (ok)
+        state.hide.emoji = text;
+    return ok ? text : null;
+}
+function itemAt(centre) {
+    const entry = current();
+    if (!entry)
+        return null;
+    const h = state.hide;
+    const px = (h.size / 100) * shortSide(entry);
+    if (h.kind === 'emoji') {
+        const emoji = currentEmoji();
+        if (!emoji) {
+            announce($('hide-emoji-error').textContent);
+            return null;
+        }
+        return { kind: 'emoji', cx: centre.x, cy: centre.y, size: px, emoji };
+    }
+    if (h.kind === 'brush')
+        return null;
+    return newShape(h.kind, centre, px);
+}
+function hideAddCentre() {
+    const entry = current();
+    if (!entry || state.hide.kind === 'brush')
+        return;
+    const item = itemAt({ x: entry.w / 2, y: entry.h / 2 });
+    if (!item)
+        return;
+    hideAdd(item);
+    const label = hideLabels(state.hide.items)[state.hide.selected];
+    announce(`${label} added in the centre. Use the arrow keys to move it.`);
+    $('hide-layer').focus({ preventScroll: true });
+}
+function hideKeepFocus() {
+    const now = document.activeElement;
+    if (now && now !== document.body && now.isConnected && !now.disabled)
+        return;
+    $('hide-layer').focus({ preventScroll: true });
+}
+function hideDelete(index) {
+    const h = state.hide;
+    if (index < 0 || index >= h.items.length)
+        return;
+    hideUndoPush();
+    const label = hideLabels(h.items)[index];
+    h.items.splice(index, 1);
+    h.selected = h.items.length ? Math.min(index, h.items.length - 1) : -1;
+    hideChanged();
+    announce(`${label} deleted.`);
+}
+function hideClearAll() {
+    const h = state.hide;
+    if (!h.items.length)
+        return;
+    hideUndoPush();
+    h.items = [];
+    h.selected = -1;
+    hideChanged();
+    announce('All hidden parts removed.');
+    hideKeepFocus();
+}
+function hideUndo() {
+    const h = state.hide;
+    const step = h.undo.pop();
+    if (!step)
+        return;
+    undoTag = '';
+    h.items = step.items;
+    h.selected = step.selected;
+    hideChanged();
+    announce('Undone.');
+    hideKeepFocus();
+}
+function redrawHide() {
+    const entry = current();
+    const canvas = $('hide-canvas');
+    const ctx = canvas.getContext('2d');
+    if (!entry || !ctx || !canvas.width || !canvas.height)
+        return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const h = state.hide;
+    drawHideItems(ctx, h.draft ? [...h.items, h.draft] : h.items, { x: 0, y: 0 }, canvas.width / entry.w, canvas.height / entry.h);
+    const outline = $('hide-outline');
+    const it = h.items[h.selected];
+    if (!isShape(it) || h.tool !== 'hide' || !state.edit.on) {
+        outline.hidden = true;
+        return;
+    }
+    const b = hideItemBounds(it);
+    outline.hidden = false;
+    outline.style.left = `${(b.x0 / entry.w) * 100}%`;
+    outline.style.top = `${(b.y0 / entry.h) * 100}%`;
+    outline.style.width = `${((b.x1 - b.x0) / entry.w) * 100}%`;
+    outline.style.height = `${((b.y1 - b.y0) / entry.h) * 100}%`;
+    outline.classList.toggle('is-round', it.kind === 'ellipse');
+}
+function refreshHideUi() {
+    const entry = current();
+    const hs = state.hide;
+    for (const btn of document.querySelectorAll('#hide-kinds [data-kind]'))
+        btn.setAttribute('aria-pressed', String(btn.dataset.kind === hs.kind));
+    $('hide-colour-field').hidden = hs.kind === 'emoji';
+    $('hide-emoji-field').hidden = hs.kind !== 'emoji';
+    for (const btn of document.querySelectorAll('#hide-swatches [data-colour]'))
+        btn.setAttribute('aria-pressed', String(btn.dataset.colour === hs.colour));
+    $('hide-colour-shown').textContent = `Colour: ${HIDE_COLOURS[hs.colour] || hs.colour}.`;
+    const box = hideSizeBox();
+    const slider = $('hide-size');
+    slider.min = String(box.min);
+    slider.max = String(box.max);
+    slider.step = String(box.step);
+    const value = hs.kind === 'brush' ? hs.brush : hs.size;
+    slider.value = String(value);
+    const shown = Number.isInteger(value) ? String(value) : value.toFixed(1);
+    $('hide-size-readout').textContent = entry ? `${shown} per cent of the shorter side, ${fmtInt((value / 100) * shortSide(entry))} pixels` : '';
+    slider.setAttribute('aria-valuetext', $('hide-size-readout').textContent);
+    $('hide-add').disabled = !entry || hs.kind === 'brush';
+    $('hide-undo').disabled = !hs.undo.length;
+    $('hide-clear').disabled = !hs.items.length;
+    $('hide-list-title').textContent = `Hidden areas (${hs.items.length})`;
+    const labels = hideLabels(hs.items);
+    const key = labels.join('\n');
+    const list = $('hide-list');
+    if (key !== hideListKey) {
+        hideListKey = key;
+        list.replaceChildren(...labels.map((label, i) => h('li', { class: 'ms-hide-item', dataset: { index: String(i) } }, h('span', { class: 'ms-hide-item-name', text: label }), h('button', { type: 'button', class: 'btn btn-secondary ms-btn-small', dataset: { act: 'select', index: String(i) }, 'aria-label': `Select ${label}` }, 'Select'), h('button', { type: 'button', class: 'btn btn-secondary ms-btn-small', dataset: { act: 'delete', index: String(i) }, 'aria-label': `Delete ${label}` }, 'Delete'))));
+    }
+    [...list.children].forEach((li, i) => {
+        if (i === hs.selected)
+            li.setAttribute('aria-current', 'true');
+        else
+            li.removeAttribute('aria-current');
+    });
+    const it = hs.items[hs.selected];
+    let readout = hs.items.length ? `${plural(hs.items.length, 'hidden area', 'hidden areas')}. None selected.` : 'Nothing hidden yet.';
+    if (entry && it) {
+        if (isShape(it)) {
+            const c = itemCentre(it);
+            readout = `${labels[hs.selected]} selected: ${fmtInt(pctOfShort(entry, itemPx(it)))} per cent of the shorter side, ${fmtInt(itemPx(it))} pixels, centred ${fmtInt(c.x)} from the left and ${fmtInt(c.y)} from the top.`;
+        }
+        else {
+            readout = `${labels[hs.selected]} selected. A brush stroke cannot be moved or resized; delete it to remove it.`;
+        }
+    }
+    $('hide-readout').textContent = readout;
+    redrawHide();
+}
+function picturePoint(ev) {
+    const entry = current();
+    if (!entry)
+        return null;
+    const r = $('stage').getBoundingClientRect();
+    if (!r.width || !r.height)
+        return null;
+    const k = entry.w / r.width;
+    return { pt: { x: clamp(((ev.clientX - r.left) / r.width) * entry.w, 0, entry.w), y: clamp(((ev.clientY - r.top) / r.height) * entry.h, 0, entry.h) }, k };
+}
+function hideHit(pt, slack) {
+    const items = state.hide.items;
+    for (let i = items.length - 1; i >= 0; i--) {
+        const it = items[i];
+        if (!isShape(it))
+            continue;
+        const b = hideItemBounds(it);
+        if (it.kind === 'ellipse') {
+            const rx = (b.x1 - b.x0) / 2 + slack;
+            const ry = (b.y1 - b.y0) / 2 + slack;
+            const c = itemCentre(it);
+            if (((pt.x - c.x) / rx) ** 2 + ((pt.y - c.y) / ry) ** 2 <= 1)
+                return i;
+        }
+        else {
+            const shrink = it.kind === 'emoji' ? (it.size * (EMOJI_REACH - 0.55)) : 0;
+            if (pt.x >= b.x0 + shrink - slack && pt.x <= b.x1 - shrink + slack && pt.y >= b.y0 + shrink - slack && pt.y <= b.y1 - shrink + slack)
+                return i;
+        }
+    }
+    return -1;
+}
+function onHidePointerDown(ev) {
+    const entry = current();
+    if (!entry || state.hide.tool !== 'hide' || (ev.pointerType === 'mouse' && ev.button !== 0))
+        return;
+    ev.preventDefault();
+    const layer = $('hide-layer');
+    layer.focus({ preventScroll: true });
+    try {
+        layer.setPointerCapture(ev.pointerId);
+    }
+    catch { }
+    hidePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    const h = state.hide;
+    if (hidePointers.size >= 2) {
+        if (hideGesture && hideGesture.type === 'pinch')
+            return;
+        if (hideGesture && hideGesture.type === 'move' && hideGesture.moved)
+            hideChanged();
+        h.draft = null;
+        const it = h.items[h.selected];
+        const [a, b] = [...hidePointers.keys()];
+        const pa = hidePointers.get(a);
+        const pb = hidePointers.get(b);
+        if (isShape(it))
+            hideGesture = { type: 'pinch', ids: [a, b], index: h.selected, base: cloneItem(it), d0: Math.max(1, Math.hypot(pa.x - pb.x, pa.y - pb.y)), changed: false };
+        else
+            hideGesture = { type: 'wait' };
+        redrawHide();
+        return;
+    }
+    const at = picturePoint(ev);
+    if (!at)
+        return;
+    if (h.kind === 'brush') {
+        const width = (h.brush / 100) * shortSide(entry);
+        hideGesture = { type: 'stroke', id: ev.pointerId, points: [at.pt], width, colour: h.colour };
+        h.draft = { kind: 'stroke', points: [at.pt], width, colour: h.colour };
+        redrawHide();
+        return;
+    }
+    const hit = hideHit(at.pt, 8 * at.k);
+    if (hit >= 0) {
+        hideSelect(hit);
+        hideGesture = { type: 'move', id: ev.pointerId, index: hit, start: at.pt, base: cloneItem(h.items[hit]), moved: false };
+        return;
+    }
+    if (h.kind === 'emoji') {
+        hideGesture = { type: 'tap', id: ev.pointerId, at: at.pt, startClient: { x: ev.clientX, y: ev.clientY } };
+        return;
+    }
+    hideGesture = { type: 'draw', id: ev.pointerId, kind: h.kind, start: at.pt, startClient: { x: ev.clientX, y: ev.clientY }, cur: at.pt, moved: false };
+}
+function onHidePointerMove(ev) {
+    const mine = hidePointers.get(ev.pointerId);
+    const g = hideGesture;
+    const entry = current();
+    if (!mine || !g || !entry)
+        return;
+    mine.x = ev.clientX;
+    mine.y = ev.clientY;
+    if (g.type === 'wait')
+        return;
+    ev.preventDefault();
+    const h = state.hide;
+    if (g.type === 'pinch') {
+        const pa = hidePointers.get(g.ids[0]);
+        const pb = hidePointers.get(g.ids[1]);
+        const it = h.items[g.index];
+        if (!pa || !pb || !isShape(it) || !isShape(g.base))
+            return;
+        const lim = sizeLimitsPx(entry);
+        const px = clamp(itemPx(g.base) * (Math.hypot(pa.x - pb.x, pa.y - pb.y) / g.d0), lim.min, Math.max(lim.max, itemPx(g.base)));
+        if (!g.changed) {
+            hideUndoPush();
+            g.changed = true;
+        }
+        const next = cloneItem(g.base);
+        if (isShape(next)) {
+            setItemPx(next, px);
+            h.items[g.index] = next;
+            h.size = clamp(Math.round(pctOfShort(entry, px)), HIDE_SIZE.min, HIDE_SIZE.max);
+        }
+        refreshHideUi();
+        return;
+    }
+    if (g.id !== ev.pointerId)
+        return;
+    const at = picturePoint(ev);
+    if (!at)
+        return;
+    if (g.type === 'stroke') {
+        const last = g.points[g.points.length - 1];
+        if (Math.hypot(at.pt.x - last.x, at.pt.y - last.y) >= at.k && g.points.length < 20000) {
+            g.points.push(at.pt);
+            redrawHide();
+        }
+    }
+    else if (g.type === 'move') {
+        if (!g.moved && Math.hypot(at.pt.x - g.start.x, at.pt.y - g.start.y) < 4 * at.k)
+            return;
+        if (!g.moved) {
+            g.moved = true;
+            hideUndoPush();
+        }
+        const base = cloneItem(g.base);
+        if (isShape(base)) {
+            const c = itemCentre(base);
+            moveItemTo(base, { x: c.x + (at.pt.x - g.start.x), y: c.y + (at.pt.y - g.start.y) });
+            h.items[g.index] = base;
+        }
+        refreshHideUi();
+    }
+    else if (g.type === 'draw') {
+        g.cur = at.pt;
+        if (!g.moved && Math.hypot(ev.clientX - g.startClient.x, ev.clientY - g.startClient.y) < 8)
+            return;
+        g.moved = true;
+        const x = Math.min(g.start.x, at.pt.x);
+        const y = Math.min(g.start.y, at.pt.y);
+        h.draft = { kind: g.kind, x, y, w: Math.abs(at.pt.x - g.start.x), h: Math.abs(at.pt.y - g.start.y), colour: h.colour };
+        redrawHide();
+    }
+}
+function onHidePointerUp(ev) {
+    if (!hidePointers.has(ev.pointerId))
+        return;
+    hidePointers.delete(ev.pointerId);
+    try {
+        $('hide-layer').releasePointerCapture(ev.pointerId);
+    }
+    catch { }
+    const g = hideGesture;
+    const entry = current();
+    if (!g || !entry)
+        return;
+    const h = state.hide;
+    const cancelled = ev.type === 'pointercancel';
+    if (g.type === 'wait') {
+        if (!hidePointers.size)
+            hideGesture = null;
+        return;
+    }
+    if (g.type === 'pinch') {
+        if (!g.ids.includes(ev.pointerId))
+            return;
+        hideGesture = hidePointers.size ? { type: 'wait' } : null;
+        if (g.changed) {
+            hideChanged();
+            hideAnnounceLater();
+        }
+        return;
+    }
+    if (g.id !== ev.pointerId)
+        return;
+    hideGesture = null;
+    h.draft = null;
+    if (cancelled) {
+        if (g.type === 'move' && g.moved) {
+            h.items[g.index] = g.base;
+            h.undo.pop();
+            undoTag = '';
+            refreshHideUi();
+        }
+        else {
+            redrawHide();
+        }
+        return;
+    }
+    const at = picturePoint(ev);
+    if (g.type === 'move') {
+        if (g.moved) {
+            hideChanged();
+            hideAnnounceLater();
+        }
+    }
+    else if (g.type === 'stroke') {
+        hideAdd({ kind: 'stroke', points: g.points, width: g.width, colour: g.colour });
+        hideAnnounceLater();
+    }
+    else if (g.type === 'tap') {
+        const dragged = Math.hypot(ev.clientX - g.startClient.x, ev.clientY - g.startClient.y) >= 8;
+        const item = dragged ? null : itemAt(g.at);
+        if (item) {
+            hideAdd(item);
+            hideAnnounceLater();
+        }
+        else {
+            refreshHideUi();
+        }
+    }
+    else if (g.type === 'draw') {
+        const span = { w: Math.abs(g.cur.x - g.start.x), h: Math.abs(g.cur.y - g.start.y) };
+        if (g.moved && span.w >= 2 && span.h >= 2) {
+            hideAdd({ kind: g.kind, x: Math.min(g.start.x, g.cur.x), y: Math.min(g.start.y, g.cur.y), w: span.w, h: span.h, colour: h.colour });
+            h.size = clamp(Math.round(pctOfShort(entry, Math.max(span.w, span.h))), HIDE_SIZE.min, HIDE_SIZE.max);
+            refreshHideUi();
+        }
+        else {
+            const item = itemAt(at ? at.pt : g.start);
+            if (item)
+                hideAdd(item);
+        }
+        hideAnnounceLater();
+    }
+}
+function onHideKey(ev) {
+    const entry = current();
+    const h = state.hide;
+    if (!entry || h.tool !== 'hide')
+        return;
+    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+        if (h.selected < 0)
+            return;
+        ev.preventDefault();
+        hideDelete(h.selected);
+        return;
+    }
+    const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const move = keys[ev.key];
+    if (!move)
+        return;
+    ev.preventDefault();
+    const it = h.items[h.selected];
+    if (!isShape(it))
+        return;
+    const step = Math.max(1, Math.round(Math.max(entry.w, entry.h) / 100));
+    const [mx, my] = move;
+    hideUndoPush(`key:${h.selected}:${ev.shiftKey ? 'size' : 'move'}`);
+    if (!ev.shiftKey) {
+        const c = itemCentre(it);
+        moveItemTo(it, { x: c.x + mx * step, y: c.y + my * step });
+    }
+    else {
+        const lim = sizeLimitsPx(entry);
+        const grow = mx > 0 || my > 0 ? 1 : -1;
+        const px = clamp(itemPx(it) + grow * step, lim.min, Math.max(lim.max, itemPx(it)));
+        setItemPx(it, px);
+        h.size = clamp(Math.round(pctOfShort(entry, px)), HIDE_SIZE.min, HIDE_SIZE.max);
+    }
+    hideChanged();
+    hideAnnounceLater();
+}
+function hideSetColour(colour) {
+    const h = state.hide;
+    h.colour = colour;
+    const it = h.items[h.selected];
+    if (it && it.kind !== 'emoji' && it.colour !== colour) {
+        hideUndoPush(`colour:${h.selected}`);
+        it.colour = colour;
+        hideChanged();
+        hideAnnounceLater();
+    }
+    else {
+        refreshHideUi();
+    }
+}
+function wireHideTool() {
+    $('edit-toggle').addEventListener('change', (ev) => setEditOn(ev.target.checked));
+    $('edit-tools').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-tool]');
+        if (btn)
+            setTool(btn.dataset.tool === 'hide' ? 'hide' : 'crop');
+    });
+    $('hide-kinds').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-kind]');
+        if (!btn)
+            return;
+        state.hide.kind = (['rect', 'ellipse', 'emoji', 'brush'].includes(btn.dataset.kind) ? btn.dataset.kind : 'rect');
+        refreshHideUi();
+    });
+    $('hide-swatches').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-colour]');
+        const colour = btn ? cleanColour(btn.dataset.colour) : null;
+        if (!colour)
+            return;
+        hideSetColour(colour);
+    });
+    $('hide-colour-input').addEventListener('input', (ev) => {
+        const colour = cleanColour(ev.target.value);
+        if (!colour)
+            return;
+        hideSetColour(colour);
+    });
+    $('hide-emoji').addEventListener('input', () => {
+        currentEmoji();
+    });
+    $('hide-emoji-picks').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-emoji]');
+        if (!btn)
+            return;
+        $('hide-emoji').value = btn.dataset.emoji;
+        currentEmoji();
+    });
+    $('hide-size').addEventListener('input', () => {
+        const entry = current();
+        const h = state.hide;
+        const v = Number($('hide-size').value);
+        if (!entry || !Number.isFinite(v))
+            return;
+        if (h.kind === 'brush') {
+            h.brush = v;
+            refreshHideUi();
+            return;
+        }
+        h.size = v;
+        const it = h.items[h.selected];
+        if (isShape(it)) {
+            hideUndoPush(`slider:${h.selected}`);
+            setItemPx(it, (v / 100) * shortSide(entry));
+            hideChanged();
+        }
+        else {
+            refreshHideUi();
+        }
+    });
+    $('hide-add').addEventListener('click', hideAddCentre);
+    $('hide-undo').addEventListener('click', hideUndo);
+    $('hide-clear').addEventListener('click', hideClearAll);
+    $('hide-list').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-act]');
+        if (!btn)
+            return;
+        const index = Number(btn.dataset.index);
+        if (btn.dataset.act === 'select') {
+            hideSelect(index);
+            announce($('hide-readout').textContent);
+            $('hide-layer').focus({ preventScroll: true });
+        }
+        else {
+            hideDelete(index);
+            const next = $('hide-list').querySelector(`button[data-act="select"][data-index="${Math.min(index, state.hide.items.length - 1)}"]`);
+            if (next)
+                next.focus();
+            else {
+                const add = $('hide-add');
+                if (add.disabled)
+                    $('hide-layer').focus({ preventScroll: true });
+                else
+                    add.focus();
+            }
+        }
+    });
+    const layer = $('hide-layer');
+    layer.addEventListener('pointerdown', onHidePointerDown);
+    layer.addEventListener('pointermove', onHidePointerMove);
+    layer.addEventListener('pointerup', onHidePointerUp);
+    layer.addEventListener('pointercancel', onHidePointerUp);
+    layer.addEventListener('keydown', onHideKey);
+}
 function resetAll() {
     state.loadToken += 1;
     clearResults();
@@ -1650,7 +2648,7 @@ function resetAll() {
     state.entries = [];
     state.rows = [];
     state.selected = new Set();
-    state.crop = { on: false, ratio: 'free', rect: null };
+    resetEditState();
     $('meta-groups').replaceChildren();
     $('select-count').textContent = '';
     $('workspace').hidden = true;
@@ -1789,6 +2787,7 @@ function init() {
             return;
         setTierOpen(toggle.dataset.tier, toggle.getAttribute('aria-expanded') !== 'true');
     });
+    wireHideTool();
     $('crop-toggle').addEventListener('change', (ev) => setCropOn(ev.target.checked));
     $('crop-ratios').addEventListener('click', (ev) => {
         const btn = ev.target.closest('[data-ratio]');

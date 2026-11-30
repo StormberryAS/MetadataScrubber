@@ -8,12 +8,14 @@ Remove hidden information from photos before you share them, entirely on your de
 
 ## What it does
 
-- **One column, one button.** The page reads top to bottom on every screen, in the order you work: choose pictures, see your picture and crop it if you like, tick what to remove, set the size, format and name, then press **Prepare picture** (**Prepare pictures** for several). The button does not assume you want metadata removed: you can untick everything and only crop, resize or convert. If nothing would change, the page says so instead of handing you an identical copy.
+- **One column, one button.** The page reads top to bottom on every screen, in the order you work: choose pictures, see your picture and edit it if you like, tick what to remove, set the size, format and name, then press **Prepare picture** (**Prepare pictures** for several). The button does not assume you want metadata removed: you can untick everything and only edit, resize or convert. If nothing would change, the page says so instead of handing you an identical copy.
 - **Take a photo.** On phones and tablets the page also offers **Take a photo**, which opens the device's camera app; that photo goes through the normal steps. The Android app has its own simple camera instead, whose photo is made without a location or device details (see [How sharing works](#how-sharing-works)).
 - **Shows before it removes.** Every detail found in the file is listed with its value, sorted into red, amber and green. In a section that mixes kinds, each detail also names what it reveals: Where, Who, When, Device or Hidden extras; every green detail is technical, so green needs no such word. Only what the file actually contains is shown, and a detail whose value cannot be read says so.
 - **Colour tiers guide the choice.** Red means remove before sharing publicly, amber means think about it, green means harmless and useful. Only red details are ticked by default. Amber (dates, time zone, camera, lens, editing software and the HDR details) is kept unless you tick it, and so is green, because it holds rotation and the colour profile, and removing those re-saves many phone photos and can shift colours. Every tier is labelled in words as well as colour. Each colour has its own section with a tick box that ticks or unticks the whole colour and an arrow that shows or hides its details, so you can choose them one by one; every section starts closed.
 - **Lossless by default.** Removing metadata touches only the metadata. The picture itself is not decoded or saved again, so its pixels are identical before and after.
-- **Crop, resize and convert when you need to.** Crop freely or to 1:1, 4:5, 16:9 or 1.91:1 (the LinkedIn feed image); resize by percentage, to a longest side in pixels, or to a maximum file size for services that cap uploads (1 MB is read as 1,000,000 bytes, and the result aims at 95 per cent of the limit); save as JPEG, PNG or WebP. These re-save the picture, and the page says so before you press the button. Only the EXIF details you keep are written back into the new file, and the read-back shows exactly what made it.
+- **Edit the picture: crop, or hide parts.** Tick **Edit the picture** (one picture at a time), then pick a tool: **Crop** (then tick **Crop the picture**: free, or 1:1, 4:5, 16:9 or 1.91:1, the LinkedIn feed image) or **Hide parts**. Both apply together. Editing re-saves the picture, and the page says so before you press the button. Only the EXIF details you keep are written back into the new file, and the read-back shows exactly what made it.
+- **Resize and convert when you need to.** Under **Size, format and name**, which works on one picture or on many and does not need Edit the picture: resize by percentage, to a longest side in pixels, or to a maximum file size for services that cap uploads (1 MB is read as 1,000,000 bytes, and the result aims at 95 per cent of the limit); save as JPEG, PNG or WebP. These re-save the picture too, and the page says so before you press the button.
+- **Hide parts of the picture (1.2.0).** The **Hide parts** tool paints solid squares and circles in any colour, any one emoji (typed, pasted or picked from eight quick choices) or a solid brush over a face, a number plate or a street sign. Tap or drag on the picture, pinch or use the **Size** slider, move, undo or delete; with the keyboard, **Add in the centre** and the arrow keys do the same. It is painted into the picture's pixels when the new file is made, so what was under a shape or a brush stroke is gone from the file, and nothing of it is kept in the metadata (the new file is drawn on a fresh canvas, which cannot carry a preview image, gain map or second picture of the original). The page then reads the new file back and checks each hidden area against what was drawn, and does not offer a file that fails the check (see the tolerances in `ts/app.ts`). There is no blur and no pixelation, on purpose: both can be partly undone or recognised. An emoji covers only the parts it draws: its see-through parts let the picture show through, which is your choice. A part too small to compare in the new file (a thin brush stroke, a small emoji in a JPEG or WebP) is said to be too small to check. Face detection is not offered.
 - **Rotation stays right.** If you remove a rotation setting that is not "normal", the picture is turned the right way up in its pixels and re-saved, and the page tells you. If the rotation is already normal, removing it keeps the file lossless.
 - **Reads the result back.** After scrubbing, the new file is read again and the list shows what remains in it. Trust comes from showing, not from claiming.
 - **Nothing travels along unseen.** Every part of the file is either needed to show the picture or offered in the list. Parts the engine cannot read or does not recognise (stray bytes, a damaged or cut-off end, unknown fields, leftover bytes an earlier editor left behind, comments hidden inside XMP) are listed as red details, so they go by default and the read-back would show them if they stayed.
@@ -22,7 +24,7 @@ Remove hidden information from photos before you share them, entirely on your de
 
 ## Supported formats
 
-| Format | Read and remove metadata | Crop, resize, convert | Notes |
+| Format | Read and remove metadata | Edit, resize, convert | Notes |
 |---|---|---|---|
 | JPEG | Yes | Yes | EXIF, XMP, IPTC, ICC profile, comments, Content Credentials (C2PA), data after the end of the image |
 | PNG | Yes | Yes | EXIF, text chunks, ICC profile. A smaller file size can only come from fewer pixels |
@@ -179,7 +181,7 @@ The Android app (package `no.stormberry.metadatascrubber`) runs **the same files
 Since 1.1.0 the APK declares one permission, `android.permission.CAMERA`, and nothing else, not even internet access, so the WebView cannot reach the network whatever the page did. Check any APK yourself:
 
 ```bash
-aapt dump permissions MetadataScrubber-v1.1.2.apk
+aapt dump permissions MetadataScrubber-v1.2.0.apk
 # package: no.stormberry.metadatascrubber
 # uses-permission: name='android.permission.CAMERA'
 ```
@@ -195,7 +197,7 @@ Pictures come in through the system file picker (Storage Access Framework) or a 
 - **Taken in the app (1.1.0).** Take a photo opens the app's own camera: a shutter, a front or back switch, a flash toggle where the camera has one, and pinch to zoom, nothing else. CameraX hands the picture to the app in memory, never through its file writer (which adds EXIF with the phone's make and model) and never into the gallery; the app decodes it, turns it upright by the angle the camera reports, does not mirror a front-camera photo, encodes it again at quality 90 at up to about 12 megapixels (4032 x 3024, depending on the camera), and keeps only the segments that draw the picture (`JpegCheck.kt`: no JFIF, EXIF, XMP, ICC or comment; anything unexpected fails the photo). It is written once, to `cache/camera/<uuid>/photo.jpg`, a folder the `FileProvider` never serves (`CameraFiles.kt`); the camera screen hands only the UUID back, the app checks the file again and hands it to the page in chunks, and deletes it as soon as the page has the bytes, at every fresh start, and whenever the page comes back into view (every folder but the photo still on its way to the page, so a photo left by a process Android stopped does not stay after the app is restored). When the page's own read-back agrees that it holds nothing (a JPEG with no detail and nothing to normalise), the photo is the new file straight away, `image.clean.jpg`, with the line "Taken in MetadataScrubber: made without a location or device details." and Save, Copy and Share; otherwise it goes through the normal steps. On the website, phones and tablets get the same button, which opens the device's camera app through a file input with `capture="environment"`; that photo carries whatever the camera app writes and goes through the normal steps.
 - The bridge is `WebViewCompat.addWebMessageListener`, injected only into pages from the app's own origin, `https://appassets.androidplatform.net`. Tapping a link to any other web address opens it in your browser, and `mailto:` and `nostr:` links go to a mail app or a Nostr client. A link only leaves the app when it was tapped; every other kind of address is refused.
 
-HEIC metadata can be removed in the app, but cropping, resizing and converting a HEIC picture are not available, because Android's web engine cannot open HEIC.
+HEIC metadata can be removed in the app, but editing, resizing and converting a HEIC picture are not available, because Android's web engine cannot open HEIC.
 
 ### Build and verify
 
@@ -219,9 +221,9 @@ RELEASE_KEY_PASSWORD="$RELEASE_STORE_PASSWORD" \
 Verify a release APK:
 
 ```bash
-apksigner verify --print-certs MetadataScrubber-v1.1.2.apk
-sha256sum -c MetadataScrubber-v1.1.2.apk.sha256
-gh attestation verify MetadataScrubber-v1.1.2.apk -R StormberryAS/MetadataScrubber
+apksigner verify --print-certs MetadataScrubber-v1.2.0.apk
+sha256sum -c MetadataScrubber-v1.2.0.apk.sha256
+gh attestation verify MetadataScrubber-v1.2.0.apk -R StormberryAS/MetadataScrubber
 ```
 
 **Signing certificate SHA-256:** `30e916e7d44860a2c00c839ad2a6b5806e15d14d59b2811c962866959f3e3a98`

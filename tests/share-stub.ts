@@ -88,7 +88,7 @@ export const CAMERA_TEXT = {
   note: 'Taken in MetadataScrubber: made without a location or device details.',
   done: 'Photo taken. No metadata in it. It is ready to save or share.',
   // Above that photo's result, and when Prepare picture is pressed with nothing changed.
-  idle: 'This photo is already your new file, below. To make another version, crop, resize or change the format first.',
+  idle: 'This photo is already your new file, below. To make another version, edit, resize or change the format first.',
   // The Android app section at the foot of the website.
   appLine: 'Android app: the same tool on your phone, with no internet. Share a photo into it straight from your gallery, or take one with its camera.',
 };

@@ -55,6 +55,7 @@ import { fileURLToPath } from 'node:url';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { GROUPS, detectFormat, inspect, privacyWord, scrub } from '#src/scrub-core.js';
+import { PICTURE_HOLDING_ID } from '#src/hide.js';
 import type { Format, InspectResult } from '#src/scrub-core.js';
 import type { Item, Tier } from '#src/core/taxonomy.js';
 import { CAMERA_STATE, CAMERA_TEXT, SHARE_STATE, SHARE_TEXT, SKIP_CLOCK, appBridgeStub, appFileBytes, shareStub } from './share-stub.ts';
@@ -1288,7 +1289,7 @@ flow('tier-absent', DESKTOP, async (p) => {
     const said = await p.ev("document.getElementById('announcer').textContent");
     check('no-red.png: the load is announced as "None of them is red, so nothing is ticked."', said === `Picture loaded. ${total} metadata details found. None of them is red, so nothing is ticked.`, said);
     const idle = await pressExpectingNothing(p);
-    check('no-red.png: with nothing ticked no file is made, and the page says why', idle.results && !idle.links && idle.text === 'Nothing to change yet: tick something to remove, or choose a crop, size or format.', idle);
+    check('no-red.png: with nothing ticked no file is made, and the page says why', idle.results && !idle.links && idle.text === 'Nothing to change yet: tick something to remove, or edit the picture, or choose a size or format.', idle);
     // Ticking amber by its tick box removes the software text.
     await setTiers(p, { amber: true });
     const preview = await p.ev("document.getElementById('name-preview').textContent");
@@ -1362,7 +1363,7 @@ flow('one-column', DESKTOP, async (p) => {
   await setTiers(p, {});
   const idle = await pressExpectingNothing(p);
   check('with nothing ticked and nothing else chosen, no file is made', idle.results && !idle.links && idle.busy === null, idle);
-  check('the page says so in plain words, under the button', idle.text === 'Nothing to change yet: tick something to remove, or choose a crop, size or format.' && idle.belowButton && idle.inView, idle);
+  check('the page says so in plain words, under the button', idle.text === 'Nothing to change yet: tick something to remove, or edit the picture, or choose a size or format.' && idle.belowButton && idle.inView, idle);
   check('the message is announced and focus stays on the button', idle.said === idle.text && idle.focus === 'go-btn', idle);
   const mode = await p.ev("({ line: document.getElementById('mode-line').textContent, tier: document.getElementById('mode-box').dataset.tier || null })");
   check('above the button, no claim of lossless or re-saved: the new file would be the original', mode.line === 'With these choices the new file would be the same as the original.' && mode.tier === null, mode);
@@ -1385,7 +1386,7 @@ flow('one-column', DESKTOP, async (p) => {
   // A size limit the file already meets changes nothing either.
   await p.click('input[name="resize"][value="size"]');
   const fits = await pressExpectingNothing(p);
-  check('a size limit the file already meets, with nothing ticked: no file, and the reason', fits.results && /^Nothing to change yet: the picture is already under the size limit\. Tick something to remove, or choose a crop, a smaller size or another format\.$/.test(fits.text), fits);
+  check('a size limit the file already meets, with nothing ticked: no file, and the reason', fits.results && /^Nothing to change yet: the picture is already under the size limit\. Tick something to remove, or edit the picture, or choose a smaller size or another format\.$/.test(fits.text), fits);
 });
 
 flow('jpeg-tick-all', DESKTOP, async (p) => {
@@ -1500,13 +1501,15 @@ flow('resize-and-convert', DESKTOP, async (p) => {
 flow('jpeg-crop', DESKTOP, async (p) => {
   await p.load(['jpeg-everything.jpg']);
   const src0 = await inspect(new Uint8Array(readFileSync(join(FIX, 'jpeg-everything.jpg'))));
+  await p.click('label[for="edit-toggle"]');
+  check('ticking "Edit the picture" shows the tools, with Crop first and no crop frame yet', await p.ev("!document.getElementById('edit-options').hidden && document.querySelector('#edit-tools [data-tool=crop]').getAttribute('aria-pressed') === 'true' && document.getElementById('crop-layer').hidden"));
   await p.click('label[for="crop-toggle"]');
   check('ticking "Crop the picture" shows the crop frame and the shapes', await p.ev("!document.getElementById('crop-layer').hidden && !document.getElementById('crop-options').hidden"));
   await p.click('#crop-ratios [data-ratio="1:1"]');
   const first = await p.ev("document.getElementById('crop-readout').textContent");
   check('1:1 starts as the largest square (660 x 660)', /Crop: 660 × 660/.test(first), first);
   const mode = await p.ev("document.getElementById('mode-line').textContent");
-  check('the page says cropping re-saves the picture before the button is pressed', mode === 'Cropping, resizing or changing format re-saves the picture.', mode);
+  check('the page says cropping re-saves the picture before the button is pressed', mode === 'Cropping, hiding parts, resizing or changing format re-saves the picture.', mode);
   const reasonsDefault = await p.ev("document.getElementById('mode-reasons').textContent");
   check('with the starting selection (red only) amber is kept, so the page warns that kept XMP, IPTC and PNG text are left out', /Other kept details, such as XMP, IPTC and PNG text, are left out/.test(reasonsDefault), reasonsDefault);
   await setTiers(p, { red: true, amber: true });
@@ -1554,6 +1557,727 @@ flow('jpeg-crop', DESKTOP, async (p) => {
     check('the page lists the kept details that re-saving left out', /left them out: .+\./.test(lostNote), lostNote);
     check('that list names each source once (no "(C2PA) (C2PA)")', !/\(([^()]+)\) \(\1\)/.test(lostNote), lostNote);
   }
+});
+
+// ---------------------------------------------------------------------------------------
+// Edit the picture: Hide parts (1.2.0)
+//
+// A hidden part is painted into the pixels, so the checks here read the new file in Node
+// (Pillow) and compare it with what the page drew: the overlay on the preview is made by the
+// same function as the encoder's, at the preview's resolution (1 to 1 for a picture of at
+// most 1,600 pixels on its long side, which every picture used here is, bar one).
+
+const REGION_PY = `
+import sys, json
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB')
+x0, y0, x1, y1 = [int(v) for v in sys.argv[2:6]]
+px = list(im.crop((x0, y0, x1, y1)).getdata())
+n = len(px)
+print(json.dumps({'size': list(im.size), 'n': n, 'mean': [sum(p[i] for p in px) / n for i in range(3)], 'max': [max(p[i] for p in px) for i in range(3)], 'min': [min(p[i] for p in px) for i in range(3)]}))`;
+const DIFF_PY = `
+import sys, json
+from PIL import Image, ImageChops, ImageStat
+a = Image.open(sys.argv[1]).convert('RGB')
+b = Image.open(sys.argv[2]).convert('RGB')
+x0, y0, x1, y1 = [int(v) for v in sys.argv[3:7]]
+d = ImageChops.difference(a.crop((x0, y0, x1, y1)), b.crop((x0, y0, x1, y1)))
+print(json.dumps({'mean': sum(ImageStat.Stat(d).mean) / 3}))`;
+const RAW_PY = `
+import sys, json, base64
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB')
+print(json.dumps({'size': list(im.size), 'b64': base64.b64encode(im.tobytes()).decode()}))`;
+
+// What can hold another picture: the page's own PICTURE_HOLDING_ID (ts/src/hide.ts), so a change
+// there is followed here.
+const HOLDS_PICTURE = PICTURE_HOLDING_ID;
+
+async function openHide(p: Page): Promise<void> {
+  await p.click('label[for="edit-toggle"]');
+  await p.click('#edit-tools [data-tool="hide"]');
+}
+
+async function stageBox(p: Page): Promise<{ left: number; top: number; width: number; height: number }> {
+  return p.ev(`(() => { const el = document.getElementById('stage'); el.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()`);
+}
+
+// A mouse tap at a place on the picture, given as shares of its width and height.
+async function stageTap(p: Page, fx: number, fy: number): Promise<void> {
+  const b = await stageBox(p);
+  const x = b.left + fx * b.width;
+  const y = b.top + fy * b.height;
+  await p.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await p.s('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+  await p.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  await sleep(80);
+}
+
+// A mouse drag between two places on the picture, in small steps as a hand makes them.
+async function stageDrag(p: Page, from: [number, number], to: [number, number], steps = 12): Promise<void> {
+  const b = await stageBox(p);
+  const at = (t: number): { x: number; y: number } => ({ x: b.left + (from[0] + (to[0] - from[0]) * t) * b.width, y: b.top + (from[1] + (to[1] - from[1]) * t) * b.height });
+  const a = at(0);
+  await p.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x, y: a.y });
+  await p.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: a.x, y: a.y, button: 'left', clickCount: 1 });
+  for (let i = 1; i <= steps; i++) {
+    const q = at(i / steps);
+    await p.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: q.x, y: q.y, button: 'left', buttons: 1 });
+  }
+  const z = at(1);
+  await p.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: z.x, y: z.y, button: 'left', clickCount: 1 });
+  await sleep(80);
+}
+
+const KEYS: Record<string, { code: string; vk: number }> = {
+  ArrowLeft: { code: 'ArrowLeft', vk: 37 }, ArrowUp: { code: 'ArrowUp', vk: 38 }, ArrowRight: { code: 'ArrowRight', vk: 39 }, ArrowDown: { code: 'ArrowDown', vk: 40 }, Delete: { code: 'Delete', vk: 46 },
+};
+async function hideKey(p: Page, key: keyof typeof KEYS, shift = false): Promise<void> {
+  const k = KEYS[key];
+  await p.s('Input.dispatchKeyEvent', { type: 'keyDown', key, code: k.code, windowsVirtualKeyCode: k.vk, modifiers: shift ? 8 : 0 });
+  await p.s('Input.dispatchKeyEvent', { type: 'keyUp', key, code: k.code, windowsVirtualKeyCode: k.vk, modifiers: shift ? 8 : 0 });
+  await sleep(60);
+}
+
+const hideReadout = (p: Page): Promise<string> => p.ev("document.getElementById('hide-readout').textContent");
+const hideList = (p: Page): Promise<string[]> => p.ev("[...document.querySelectorAll('#hide-list .ms-hide-item-name')].map((e) => e.textContent)");
+const resultDataset = (p: Page): Promise<Json> => p.ev("({ ...document.querySelector('#results-list .ms-result').dataset })");
+const resultNotes = (p: Page): Promise<string[]> => p.ev("[...document.querySelectorAll('#results-list .ms-note')].map((n) => n.textContent)");
+
+// The part of a file a square of `share` of the shorter side, centred, covers, pulled in by
+// `inset` pixels so a JPEG's blur at the edge is not measured.
+function centreBox(w: number, h: number, share: number, inset: number): [number, number, number, number] {
+  const half = (Math.min(w, h) * share) / 2 - inset;
+  return [Math.round(w / 2 - half), Math.round(h / 2 - half), Math.round(w / 2 + half), Math.round(h / 2 + half)];
+}
+
+flow('hide-jpeg', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  check('Edit the picture is one tick box and starts unticked, with no tool shown', await p.ev("!document.getElementById('edit-toggle').checked && document.getElementById('edit-options').hidden && document.getElementById('hide-layer').hidden"));
+  await openHide(p);
+  const shown = await p.ev(`({ hidePart: !document.getElementById('hide-part').hidden, cropPart: !document.getElementById('crop-part').hidden, layer: !document.getElementById('hide-layer').hidden, cropLayer: !document.getElementById('crop-layer').hidden,
+    tool: document.getElementById('stage').dataset.tool, cropOn: document.getElementById('crop-toggle').checked, title: document.getElementById('hide-list-title').textContent })`);
+  check('the Hide tool shows its own part, the hide layer, and no crop frame (crop stays off by default)', shown.hidePart && !shown.cropPart && shown.layer && !shown.cropLayer && shown.tool === 'hide' && !shown.cropOn && shown.title === 'Hidden areas (0)', shown);
+  await p.click('#hide-add');
+  const one = await p.ev(`({ list: [...document.querySelectorAll('#hide-list .ms-hide-item-name')].map((e) => e.textContent), current: document.querySelectorAll('#hide-list [aria-current="true"]').length,
+    mode: document.getElementById('mode-line').textContent, reasons: document.getElementById('mode-reasons').textContent, readout: document.getElementById('hide-readout').textContent, focus: document.activeElement.id })`);
+  check('Add in the centre makes Square 1, selected, and the page says hiding re-saves the picture', J(one.list) === '["Square 1"]' && one.current === 1 && one.mode === 'Cropping, hiding parts, resizing or changing format re-saves the picture.' && /Hidden: 1 part is painted over in the picture itself\./.test(one.reasons) && /Square 1 selected: 20 per cent/.test(one.readout), one);
+  check('the focus moves to the hide layer so the arrow keys work at once', one.focus === 'hide-layer', one.focus);
+  await p.layout('hide view');
+  await textCheck(p, 'hide view');
+  await p.shot('3-hide', { selector: '#preview-card' });
+
+  // Default choices: the built-in preview image is ticked for removal and stays so.
+  await p.press();
+  let files = await p.download();
+  check('one file downloaded', files.length === 1, files.map((f) => f.name));
+  if (files[0]) {
+    const v = await verifyDownload(p, files[0], { fixture: 'jpeg-everything.jpg', removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    const [x0, y0, x1, y1] = centreBox(880, 660, 0.2, 8);
+    const r = py(REGION_PY, v.path, String(x0), String(y0), String(x1), String(y1));
+    check('the hidden square is solid black in the new file (Pillow, edges left out)', Math.max(...r.mean) <= 6 && Math.max(...r.max) <= 40, r);
+    const d = py(DIFF_PY, join(FIX, 'jpeg-everything.jpg'), v.path, '0', '0', '200', '200');
+    check('away from the square the picture is as it was (JPEG re-save only)', d.mean < 6, d);
+    const notes = await resultNotes(p);
+    check('the page says it checked the hidden part in the new file', notes.includes('Hidden parts checked in the new file: 1 of 1 match what you drew.'), notes);
+    const ds = await resultDataset(p);
+    note('measured: JPEG quality 0.92, one square on jpeg-everything.jpg, worst mean difference per channel', ds.hideWorst);
+    check('the check measured a difference within the JPEG tolerance (20)', Number(ds.hideWorst) <= 20 && ds.hideChecked === '1', ds);
+    check('no built-in preview image, MPF or gain map in the new file (engine read-back)', !v.back.items.some((i) => HOLDS_PICTURE.test(i.id)), v.back.items.map((i) => i.id), 'engine');
+    const thumbs = scan(registry.filter((r2) => r2.file === 'jpeg-everything.jpg' && /THUMB/.test(r2.string)), v.path);
+    check('the original preview images are gone byte for byte', !thumbs.length, thumbs.map((r2) => r2.string), 'engine');
+  }
+
+  // The same with the built-in preview image UNTICKED by the person: re-saving still drops it.
+  await p.click('#m-tier-red-toggle');
+  const thumbBox = await p.ev("!!document.querySelector('.ms-check[data-id=\"exif:thumbnail\"]')");
+  check('the fixture lists a built-in preview image to untick', thumbBox);
+  await p.click('.ms-check[data-id="exif:thumbnail"]');
+  const unticked = await p.ev("!document.querySelector('.ms-check[data-id=\"exif:thumbnail\"]').checked");
+  check('the built-in preview image is unticked, so the person keeps it', unticked);
+  // The Photoshop preview is the second "Built-in preview image" in this file: untick it too, so
+  // that nothing the person could keep is left ticked for removal.
+  const photoshopBox = await p.ev("!!document.querySelector('.ms-check[data-id=\"irb:thumbnail\"]')");
+  check('the fixture also lists the Photoshop preview image to untick', photoshopBox);
+  await p.click('.ms-check[data-id="irb:thumbnail"]');
+  const bothUnticked = await p.ev("['exif:thumbnail', 'irb:thumbnail'].every((id) => !document.querySelector('.ms-check[data-id=\"' + id + '\"]').checked)");
+  check('both built-in preview images are unticked, so the person keeps both', bothUnticked);
+  await p.press();
+  files = await p.download();
+  if (check('unticked preview: one file downloaded', files.length === 1, files.map((f) => f.name))) {
+    // The red checks run too: exiftool and the planted strings must find no preview image.
+    const v = await verifyDownload(p, files[0], { fixture: 'jpeg-everything.jpg', removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    const thumbKeys = Object.keys(v.ex || {}).filter((k) => /ThumbnailImage|PreviewImage|PhotoshopThumbnail|ThumbnailTIFF|MPImage/i.test(k));
+    check('exiftool finds no preview image of any kind in the new file', !thumbKeys.length, thumbKeys, 'engine');
+    check('the unticked preview image is still not in the new file (engine read-back)', !v.back.items.some((i) => HOLDS_PICTURE.test(i.id)), v.back.items.map((i) => i.id), 'engine');
+    const thumbs = scan(registry.filter((r2) => r2.file === 'jpeg-everything.jpg' && /THUMB/.test(r2.string)), v.path);
+    check('the unticked preview image is not in the file byte for byte either', !thumbs.length, thumbs.map((r2) => r2.string), 'engine');
+    const [x0, y0, x1, y1] = centreBox(880, 660, 0.2, 8);
+    const r = py(REGION_PY, v.path, String(x0), String(y0), String(x1), String(y1));
+    check('the square is still black', Math.max(...r.mean) <= 6, r);
+    const notes = await resultNotes(p);
+    check('the page says re-saving left the kept preview image out', notes.some((n) => /left them out: .*Built-in preview image/.test(n)), notes);
+  }
+});
+
+// A hidden part can never bring a gain map, a second picture or a trailer along: the new file is
+// drawn on a fresh canvas. Each of these fixtures holds one.
+flow('hide-picture-items', DESKTOP, async (p) => {
+  for (const fixture of ['jpeg-ultrahdr-like.jpg', 'jpeg-uhdr-apple.jpg', 'jpeg-motion-photo.jpg', 'jpeg-samsung-trailer.jpg']) {
+    await p.load([fixture]);
+    const had = await inspect(new Uint8Array(readFileSync(join(FIX, fixture))));
+    const holders = had.items.filter((i) => HOLDS_PICTURE.test(i.id)).map((i) => i.id);
+    await openHide(p);
+    await p.click('#hide-add');
+    await p.press();
+    const files = await p.download();
+    if (!check(`${fixture}: one file downloaded`, files.length === 1, files.map((f) => f.name))) continue;
+    const v = await verifyDownload(p, files[0], { fixture, removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    check(`${fixture}: held ${holders.length} picture-holding detail(s) before (${holders.join(', ') || 'none'}), none in the new file`, holders.length > 0 && !v.back.items.some((i) => HOLDS_PICTURE.test(i.id)), { holders, after: v.back.items.map((i) => i.id) }, 'engine');
+    const second = scan(registry.filter((r) => r.file === fixture && /gain map|appended mp4|trailer/i.test(r.location)), v.path);
+    check(`${fixture}: nothing planted in a gain map, appended video or trailer is in the file`, !second.length, second.map((r) => `${r.string} ${r.location}`), 'engine');
+    const notes = await resultNotes(p);
+    check(`${fixture}: the page checked the hidden part`, notes.includes('Hidden parts checked in the new file: 1 of 1 match what you drew.'), notes);
+  }
+});
+
+flow('hide-png', DESKTOP, async (p) => {
+  await p.load(['png-everything.png']);
+  await openHide(p);
+  // A circle, an emoji and a brush stroke, each placed with the mouse, on a PNG, which is lossless.
+  await p.click('#hide-kinds [data-kind="ellipse"]');
+  await stageTap(p, 0.25, 0.3);
+  await p.click('#hide-kinds [data-kind="emoji"]');
+  await stageTap(p, 0.72, 0.3);
+  await p.click('#hide-kinds [data-kind="brush"]');
+  await p.click('#hide-swatches [data-colour="#808080"]');
+  await stageDrag(p, [0.15, 0.72], [0.85, 0.78]);
+  await stageTap(p, 0.5, 0.55);
+  const list = await hideList(p);
+  check('a circle, an emoji and two brush strokes (one a dot) are listed by name', J(list) === '["Circle 1","Emoji 🙂","Brush stroke 1","Brush stroke 2"]', list);
+  await p.shot('3-hide-png', { selector: '#preview-card' });
+  const overlay = await p.ev(`(() => { const c = document.getElementById('hide-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = ''; for (let i = 0; i < d.length; i += 0x8000) s += String.fromCharCode.apply(null, d.subarray(i, i + 0x8000)); return { w: c.width, h: c.height, b64: btoa(s) }; })()`);
+  await p.press();
+  const files = await p.download();
+  if (check('one file downloaded', files.length === 1 && /\.png$/.test(files[0].name), files.map((f) => f.name))) {
+    const v = await verifyDownload(p, files[0], { fixture: 'png-everything.png', removed: ['red'], lossless: false, expectFormat: 'png' });
+    const raw = py(RAW_PY, v.path);
+    const got = Buffer.from(raw.b64, 'base64');
+    const ov = Buffer.from(overlay.b64, 'base64');
+    check('the overlay is drawn at the picture size (1 to 1)', overlay.w === raw.size[0] && overlay.h === raw.size[1], { overlay: [overlay.w, overlay.h], file: raw.size });
+    let covered = 0;
+    let sum = 0;
+    let worst = 0;
+    for (let i = 0; i < overlay.w * overlay.h; i++) {
+      if (ov[i * 4 + 3] !== 255) continue;
+      covered += 1;
+      for (let c = 0; c < 3; c++) {
+        const d = Math.abs(ov[i * 4 + c] - got[i * 3 + c]);
+        sum += d;
+        worst = Math.max(worst, d);
+      }
+    }
+    check(`in the PNG, every pixel the overlay covers completely equals what was drawn (${covered} pixels, mean difference ${(sum / (covered * 3)).toFixed(3)}, worst ${worst})`, covered > 3000 && sum / (covered * 3) <= 2, { covered, mean: sum / (covered * 3), worst });
+    const ds = await resultDataset(p);
+    check('the page checked all four areas in the PNG (none skipped), with a difference of at most 2', Number(ds.hideWorst) <= 2 && ds.hideChecked === '4' && ds.hideSkipped === '0', ds);
+    note('measured: PNG, circle + emoji + two strokes, worst mean difference per channel', ds.hideWorst);
+    const notes = await resultNotes(p);
+    check('the note says every checked part matches', notes.some((n) => /^Hidden parts checked in the new file: \d of \d match what you drew\.$/.test(n)), notes);
+  }
+});
+
+flow('hide-crop', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await p.click('label[for="edit-toggle"]');
+  await p.click('label[for="crop-toggle"]');
+  await p.click('#crop-ratios [data-ratio="1:1"]');
+  const first = await p.ev("document.getElementById('crop-readout').textContent");
+  check('the Crop tool crops to the largest square (660 x 660)', /Crop: 660 × 660/.test(first), first);
+  await p.click('#edit-tools [data-tool="hide"]');
+  const tools = await p.ev(`(() => { const css = (id) => getComputedStyle(document.getElementById(id)).pointerEvents; return { cropShown: !document.getElementById('crop-layer').hidden, cropEvents: css('crop-layer'), hideEvents: css('hide-layer'), cropInert: document.getElementById('crop-layer').inert }; })()`);
+  check('under the Hide tool the crop frame stays visible but takes no pointer input', tools.cropShown && tools.cropEvents === 'none' && tools.hideEvents !== 'none' && tools.cropInert, tools);
+  await p.click('#hide-add');
+  // A second square far to the left, wholly outside the crop (the crop starts 110 pixels in).
+  await stageTap(p, 0.03, 0.5);
+  const reasons = await p.ev("document.getElementById('mode-reasons').textContent");
+  check('one part is inside the crop and one outside, and the page says so', /Hidden: 1 part is painted over in the picture itself\./.test(reasons) && /1 hidden part is outside the crop, so it changes nothing\./.test(reasons), reasons);
+  await p.click('#edit-tools [data-tool="crop"]');
+  const back = await p.ev(`(() => { const css = (id) => getComputedStyle(document.getElementById(id)).pointerEvents; return { cropEvents: css('crop-layer'), hideEvents: css('hide-layer'), hideShown: !document.getElementById('hide-layer').hidden, hideInert: document.getElementById('hide-layer').inert }; })()`);
+  check('under the Crop tool the hidden parts stay drawn but take no pointer input', back.hideShown && back.hideEvents === 'none' && back.cropEvents !== 'none' && back.hideInert, back);
+  await p.press();
+  const files = await p.download();
+  if (check('one file downloaded', files.length === 1, files.map((f) => f.name))) {
+    const v = await verifyDownload(p, files[0], { fixture: 'jpeg-everything.jpg', removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    check(`the new file is the 660 x 660 crop (${v.back.width} x ${v.back.height})`, v.back.width === 660 && v.back.height === 660, [v.back.width, v.back.height]);
+    const [x0, y0, x1, y1] = centreBox(660, 660, 0.2, 8);
+    const r = py(REGION_PY, v.path, String(x0), String(y0), String(x1), String(y1));
+    check('the square inside the crop is black, in the crop\'s own pixels', Math.max(...r.mean) <= 6, r);
+    const ds = await resultDataset(p);
+    check('only the one part inside the crop was checked', ds.hideChecked === '1', ds);
+  }
+  // Hide only (no crop): the same picture is not cropped.
+  await p.click('label[for="crop-toggle"]');
+  await p.click('#edit-tools [data-tool="hide"]');
+  const mode = await p.ev("document.getElementById('mode-reasons').textContent");
+  check('with the crop unticked, the part on the left counts again and nothing is said to be outside', /Hidden: 2 parts are painted over/.test(mode) && !/outside the crop/.test(mode), mode);
+  await p.press();
+  const whole = await p.download();
+  if (check('crop off: one file downloaded', whole.length === 1, whole.map((f) => f.name))) {
+    const v = await verifyDownload(p, whole[0], { fixture: 'jpeg-everything.jpg', removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    check('a person who only hides parts is not cropped (880 x 660)', v.back.width === 880 && v.back.height === 660, [v.back.width, v.back.height]);
+  }
+});
+
+flow('hide-keys', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await openHide(p);
+  check('before anything is added: nothing hidden, Undo and Remove all off', (await hideReadout(p)) === 'Nothing hidden yet.' && await p.ev("document.getElementById('hide-undo').disabled && document.getElementById('hide-clear').disabled"));
+  await p.click('#hide-add');
+  const start = await hideReadout(p);
+  check('the readout names the item, its size and its place', /^Square 1 selected: 20 per cent of the shorter side, 132 pixels, centred 440 from the left and 330 from the top\.$/.test(start), start);
+  await hideKey(p, 'ArrowRight');
+  await hideKey(p, 'ArrowRight');
+  await hideKey(p, 'ArrowDown');
+  const moved = await hideReadout(p);
+  check('the arrow keys move it by 1 per cent of the long side (9 pixels): 458 and 339', /centred 458 from the left and 339 from the top/.test(moved), moved);
+  await hideKey(p, 'ArrowRight', true);
+  await hideKey(p, 'ArrowDown', true);
+  const grown = await hideReadout(p);
+  check('Shift with the arrow keys resizes it (132 + 18 = 150 pixels)', /150 pixels/.test(grown) && /centred 458 from the left and 339 from the top/.test(grown), grown);
+  await sleep(700);
+  const said = await p.ev("document.getElementById('announcer').textContent");
+  check('the new place and size are announced once the keys stop', said === grown, said);
+  await hideKey(p, 'Delete');
+  check('Delete removes it', (await hideList(p)).length === 0 && (await hideReadout(p)) === 'Nothing hidden yet.');
+  await p.click('#hide-undo');
+  const undone = await p.ev(`({ list: [...document.querySelectorAll('#hide-list .ms-hide-item-name')].map((e) => e.textContent), readout: document.getElementById('hide-readout').textContent, current: document.querySelectorAll('#hide-list [aria-current="true"]').length })`);
+  check('Undo puts the deleted item back, selected, where and as big as it was', J(undone.list) === '["Square 1"]' && undone.current === 1 && undone.readout === grown, undone);
+  await p.click('#hide-undo');
+  const twice = await hideReadout(p);
+  check('Undo again takes back the resize, not the move (the keys of one run are one step)', /132 pixels/.test(twice) && /centred 458 from the left and 339 from the top/.test(twice), twice);
+  // The list: Select and Delete buttons, and the readout follows the selection.
+  await p.click('#hide-add');
+  check('a second Square is selected, and Select on the first marks it instead', J(await hideList(p)) === '["Square 1","Square 2"]');
+  await p.click('#hide-list li:nth-child(1) button[data-act="select"]');
+  const sel = await p.ev(`({ current: [...document.querySelectorAll('#hide-list li')].map((li) => li.getAttribute('aria-current')), readout: document.getElementById('hide-readout').textContent })`);
+  check('Select marks the row with aria-current and the readout names it', J(sel.current) === '["true",null]' && /^Square 1 selected/.test(sel.readout), sel);
+  await p.click('#hide-list li:nth-child(1) button[data-act="delete"]');
+  check('Delete on a row removes that item', J(await hideList(p)) === '["Square 1"]', await hideList(p));
+  await p.click('#hide-clear');
+  check('Remove all clears the list', (await hideList(p)).length === 0 && (await p.ev("document.getElementById('hide-list-title').textContent")) === 'Hidden areas (0)');
+  await p.click('#hide-undo');
+  check('Undo brings them all back', (await hideList(p)).length === 1);
+  // Changing a hidden part clears an old result, as a crop does.
+  await p.press();
+  check('a result is shown', await p.ev("document.querySelectorAll('#results-list .ms-download').length === 1"));
+  await p.click('#hide-add');
+  const stale = await p.ev("({ results: document.getElementById('results').hidden, stale: !document.getElementById('go-stale').hidden })");
+  check('adding another part clears the old file and says the choices changed', stale.results && stale.stale, stale);
+});
+
+flow('hide-emoji', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await openHide(p);
+  await p.click('#hide-kinds [data-kind="emoji"]');
+  const initial = await p.ev(`({ value: document.getElementById('hide-emoji').value, picks: [...document.querySelectorAll('#hide-emoji-picks [data-emoji]')].map((b) => b.dataset.emoji), colour: document.getElementById('hide-colour-field').hidden, field: !document.getElementById('hide-emoji-field').hidden,
+    attrs: ['inputmode', 'autocomplete', 'enterkeyhint'].map((a) => document.getElementById('hide-emoji').getAttribute(a)) })`);
+  check('the Emoji kind shows the emoji field with eight quick picks and no colour', initial.field && initial.colour && initial.picks.length === 8 && J(initial.picks) === J(['🙂', '😎', '🙈', '🐱', '🌸', '⭐', '❤️', '👻']) && J(initial.attrs) === '["text","off","done"]', initial);
+  const refused = async (text: string, label: string): Promise<void> => {
+    if (text) await p.typeInto('#hide-emoji', text);
+    else await p.ev("(() => { const e = document.getElementById('hide-emoji'); e.value = ''; e.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    const before = (await hideList(p)).length;
+    await p.click('#hide-add');
+    const st = await p.ev("({ msg: document.getElementById('hide-emoji-error').hidden ? '' : document.getElementById('hide-emoji-error').textContent, invalid: document.getElementById('hide-emoji').getAttribute('aria-invalid') })");
+    check(`${label} is refused with "Type or paste one emoji." and nothing is added`, st.msg === 'Type or paste one emoji.' && st.invalid === 'true' && (await hideList(p)).length === before, st);
+  };
+  await refused('ab', '"ab"');
+  await refused('', 'an empty field');
+  await refused('🙂🙂', 'two emoji');
+  const accepted = async (text: string, label: string): Promise<void> => {
+    await p.typeInto('#hide-emoji', text);
+    const before = (await hideList(p)).length;
+    await p.click('#hide-add');
+    const st = await p.ev("({ hidden: document.getElementById('hide-emoji-error').hidden, invalid: document.getElementById('hide-emoji').getAttribute('aria-invalid') })");
+    const after = await hideList(p);
+    check(`${label} is accepted as one emoji and added`, st.hidden && st.invalid === 'false' && after.length === before + 1 && after[after.length - 1] === `Emoji ${text}`, { st, after });
+  };
+  await accepted('\u{1F44D}\u{1F3FD}', 'a thumbs up with a skin tone');
+  await accepted('\u{1F1F3}\u{1F1F4}', 'a flag');
+  await accepted('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}', 'a family (joined emoji)');
+  await p.click('#hide-emoji-picks [data-emoji="🐱"]');
+  check('a quick pick fills the field', (await p.ev("document.getElementById('hide-emoji').value")) === '🐱' && (await p.ev("document.getElementById('hide-emoji-error').hidden")));
+  // A tap on the picture with an invalid field adds nothing and shows the message.
+  await p.typeInto('#hide-emoji', 'xyz');
+  const n = (await hideList(p)).length;
+  await stageTap(p, 0.2, 0.2);
+  check('a tap on the picture with no valid emoji adds nothing and says why', (await hideList(p)).length === n && (await p.ev("document.getElementById('hide-emoji-error').textContent")) === 'Type or paste one emoji.' && (await p.ev("document.getElementById('announcer').textContent")) === 'Type or paste one emoji.');
+  // A code point that looks like an emoji to the test of the text but that no font has a picture
+  // for (U+1FAFF is reserved) draws nothing: it would hide nothing, so the field refuses it.
+  await p.typeInto('#hide-emoji', '\u{1FAFF}');
+  const countNow = (await hideList(p)).length;
+  await p.click('#hide-add');
+  const nothingDrawn = await p.ev("({ msg: document.getElementById('hide-emoji-error').hidden ? '' : document.getElementById('hide-emoji-error').textContent, invalid: document.getElementById('hide-emoji').getAttribute('aria-invalid') })");
+  check('an emoji this device has no picture for is refused with its own message, and nothing is added', nothingDrawn.msg === 'This device has no picture for that emoji. Choose another one.' && nothingDrawn.invalid === 'true' && (await hideList(p)).length === countNow, nothingDrawn);
+  // The emoji in the new file are drawn by the browser's emoji font; the page checks them like any part.
+  await p.click('#hide-emoji-picks [data-emoji="😎"]');
+  // A drag that begins on empty picture is not a tap: it adds nothing.
+  const beforeDrag = (await hideList(p)).length;
+  await stageDrag(p, [0.12, 0.2], [0.35, 0.45]);
+  check('a drag on empty picture with the Emoji kind adds nothing', (await hideList(p)).length === beforeDrag, await hideList(p));
+  await stageTap(p, 0.12, 0.2);
+  check('a tap there still adds the emoji', (await hideList(p)).length === beforeDrag + 1, await hideList(p));
+  await p.click('#hide-undo');
+  await p.click('#hide-add');
+  await p.press();
+  const files = await p.download();
+  if (check('one file downloaded', files.length === 1, files.map((f) => f.name))) {
+    await verifyDownload(p, files[0], { fixture: 'jpeg-everything.jpg', removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    const ds = await resultDataset(p);
+    note('measured: JPEG quality 0.92, four emoji, worst mean difference per channel', ds.hideWorst);
+    check('all four emoji were checked in the new file (none skipped)', ds.hideChecked === '4' && ds.hideSkipped === '0' && Number(ds.hideWorst) <= 32, ds);
+  }
+});
+
+flow('hide-pinch', PHONE, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await p.click('label[for="edit-toggle"]');
+  await p.click('#edit-tools [data-tool="hide"]');
+  // A finger taps empty picture: a square of the current size is added there.
+  await p.click('#hide-add');
+  const start = await hideReadout(p);
+  const px0 = Number(/(\d+) pixels/.exec(start)![1]);
+  const b = await stageBox(p);
+  const cx = b.left + b.width / 2;
+  const cy = b.top + b.height / 2;
+  const spread = async (d0: number, d1: number): Promise<void> => {
+    const pts = (d: number): Json[] => [{ x: cx - d / 2, y: cy, id: 1 }, { x: cx + d / 2, y: cy, id: 2 }];
+    await p.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pts(d0) });
+    for (let i = 1; i <= 10; i++) await p.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pts(d0 + ((d1 - d0) * i) / 10) });
+    await p.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(120);
+  };
+  await spread(40, 100);
+  const big = await hideReadout(p);
+  const px1 = Number(/(\d+) pixels/.exec(big)![1]);
+  check(`two fingers moving apart (40 to 100 pixels) make the square 2.5 times as big (${px0} to ${px1} pixels)`, Math.abs(px1 / px0 - 2.5) < 0.15, [start, big]);
+  check('the size slider and its readout follow the pinch', (await p.ev("document.getElementById('hide-size').value")) === '50' && /50 per cent/.test(await p.ev("document.getElementById('hide-size-readout').textContent")));
+  await spread(100, 50);
+  const small = await hideReadout(p);
+  const px2 = Number(/(\d+) pixels/.exec(small)![1]);
+  check(`two fingers moving together (100 to 50) halve it (${px1} to ${px2} pixels)`, Math.abs(px2 / px1 - 0.5) < 0.1, [big, small]);
+  const steps = await p.ev("document.getElementById('hide-undo').disabled");
+  check('a pinch can be undone', !steps);
+  await p.click('#hide-undo');
+  check('Undo takes the last pinch back', Number(/(\d+) pixels/.exec(await hideReadout(p))![1]) === px1);
+  // A finger tap on empty picture adds a part there, and a finger drag moves it.
+  const before = (await hideList(p)).length;
+  const b2 = await stageBox(p);
+  await p.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b2.left + b2.width * 0.12, y: b2.top + b2.height * 0.15 }] });
+  await sleep(40);
+  await p.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(100);
+  check('a finger tap on empty picture adds a part', (await hideList(p)).length === before + 1, await hideList(p));
+  const r0 = await hideReadout(p);
+  const sx = b2.left + b2.width * 0.12;
+  const sy = b2.top + b2.height * 0.15;
+  await p.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy }] });
+  for (let i = 1; i <= 8; i++) await p.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx + i * 6, y: sy + i * 4 }] });
+  await p.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(100);
+  check('a finger drag on a part moves it', (await hideReadout(p)) !== r0, [r0, await hideReadout(p)]);
+  // Every control of Edit the picture is a target for a finger: at least 44 pixels high.
+  const heights = async (): Promise<Json[]> => p.ev(`[...document.querySelectorAll('#edit-controls button, #edit-controls input[type="color"]')].filter((e) => e.offsetParent !== null && !e.closest('[hidden]')).map((e) => [e.id || e.textContent.trim() || e.className, Math.round(e.getBoundingClientRect().height * 10) / 10])`);
+  const under44 = (list: Json[]): Json[] => list.filter((row: Json) => row[1] < 44);
+  const listed = await heights();
+  check(`with a part added, every visible control of the Hide tool is at least 44 px tall (${listed.length} measured)`, listed.length >= 14 && !under44(listed).length, under44(listed));
+  // The page may still be scrolling to the control when the tap lands, so a tap that misses is repeated.
+  for (let tries = 0; tries < 3 && await p.ev("document.getElementById('hide-emoji-field').hidden"); tries++) {
+    await sleep(300);
+    await p.click('#hide-kinds [data-kind="emoji"]');
+  }
+  await sleep(400);
+  const withEmoji = await heights();
+  check(`the emoji quick picks are at least 44 px tall too (${withEmoji.length} measured)`, withEmoji.length > listed.length && !under44(withEmoji).length, under44(withEmoji));
+  await p.click('#hide-kinds [data-kind="rect"]');
+
+  // A touch that the system cancels part-way (an edge swipe, a call) puts the part back where
+  // the file on offer has it; one that a second finger interrupts keeps the move and clears the file.
+  const where = async (): Promise<{ x: number; y: number }> => {
+    const m = /centred (\d+) from the left and (\d+) from the top/.exec(await hideReadout(p));
+    return { x: Number(m![1]), y: Number(m![2]) };
+  };
+  const screenOf = async (pt: { x: number; y: number }): Promise<{ x: number; y: number }> => {
+    const box = await stageBox(p);
+    return { x: box.left + (pt.x / 880) * box.width, y: box.top + (pt.y / 660) * box.height };
+  };
+  await p.press();
+  check('a file is on offer before the cancelled drag', await p.ev("document.querySelectorAll('#results-list .ms-download').length === 1"));
+  const home = await where();
+  const homeText = await hideReadout(p);
+  let at = await screenOf(home);
+  await p.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
+  for (let i = 1; i <= 8; i++) await p.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + i * 8, y: at.y + i * 5, id: 1 }] });
+  const mid = await where();
+  await p.s('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+  await sleep(150);
+  const after = await p.ev("({ results: document.querySelectorAll('#results-list .ms-download').length, stale: !document.getElementById('go-stale').hidden })");
+  check('the drag moved the part while it lasted', mid.x !== home.x || mid.y !== home.y, [home, mid]);
+  check('a cancelled drag puts the part back, so the file on offer still shows what is drawn', (await hideReadout(p)) === homeText && after.results === 1 && !after.stale, { homeText, now: await hideReadout(p), after });
+  await p.press();
+  at = await screenOf(home);
+  await p.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
+  for (let i = 1; i <= 8; i++) await p.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + i * 8, y: at.y + i * 5, id: 1 }] });
+  await p.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + 64, y: at.y + 40, id: 1 }, { x: at.x + 160, y: at.y + 40, id: 2 }] });
+  await p.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(150);
+  const settled = await p.ev("({ results: document.querySelectorAll('#results-list .ms-download').length, stale: !document.getElementById('go-stale').hidden })");
+  check('a second finger that lands on a part being dragged keeps the move and clears the old file', settled.results === 0 && settled.stale, settled);
+  await p.layout('hide view');
+  await p.shot('3-hide', { selector: '#preview-card' });
+});
+
+// An emoji that draws nothing on this device (the page cannot know until it draws it) is a part
+// that hides nothing. The field refuses one it can see is blank; if one still gets in (here the
+// drawing is switched off after the emoji was added), the file is not offered.
+flow('hide-emoji-blank', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await openHide(p);
+  await p.click('#hide-kinds [data-kind="emoji"]');
+  await p.click('#hide-emoji-picks [data-emoji="😎"]');
+  await p.ev("(() => { const s = document.getElementById('hide-size'); s.value = '60'; s.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  await p.click('#hide-add');
+  await p.ev("(() => { CanvasRenderingContext2D.prototype.fillText = function () {}; })()");
+  await p.press();
+  const st = await p.ev(`({ links: document.querySelectorAll('#results-list .ms-download').length, share: document.querySelectorAll('#results-list .ms-share-btn, #results-list .ms-copy-btn').length, alert: document.querySelector('#results-list [role="alert"]')?.textContent || '' })`);
+  check('an emoji that draws no pixel is not offered: an error, no Save, no Share, no Copy', st.links === 0 && st.share === 0 && st.alert === 'The new file could not be made. An emoji in the picture could not be drawn on this device, so the new file is not offered. Delete that emoji or choose another one.', st);
+});
+
+// A picture inside the new file (here the original, with its gain map, put back in place of the
+// encoder's output) stops the file, whatever the pixels say.
+flow('hide-failclosed-holders', DESKTOP, async (p) => {
+  await p.load(['jpeg-ultrahdr-like.jpg']);
+  await openHide(p);
+  await p.click('#hide-add');
+  const original = readFileSync(join(FIX, 'jpeg-ultrahdr-like.jpg')).toString('base64');
+  await p.ev(`(() => { const bytes = Uint8Array.from(atob(${J(original)}), (c) => c.charCodeAt(0)); HTMLCanvasElement.prototype.toBlob = function (cb) { cb(new Blob([bytes], { type: 'image/jpeg' })); }; })()`);
+  await p.press();
+  const st = await p.ev(`({ links: document.querySelectorAll('#results-list .ms-download').length, share: document.querySelectorAll('#results-list .ms-share-btn, #results-list .ms-copy-btn').length, alert: document.querySelector('#results-list [role="alert"]')?.textContent || '' })`);
+  check('a new file that holds a picture inside it is not offered: an error, no Save, no Share, no Copy', st.links === 0 && st.share === 0 && /holds a picture inside it/.test(st.alert), st);
+  check('and the error names what it found', /HDR gain map/.test(st.alert), st.alert);
+});
+
+// Keyboard focus never falls back to the page when the control that had it is switched off.
+flow('hide-focus', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await openHide(p);
+  const active = (): Promise<string> => p.ev("document.activeElement.id || document.activeElement.tagName");
+  await p.click('#hide-add');
+  await p.click('#hide-clear');
+  check('after Remove all (which switches itself off) the focus is on the hide layer, not the page', (await active()) === 'hide-layer', await active());
+  await p.click('#hide-undo');
+  check('Undo that still has steps left keeps the focus on Undo', (await active()) === 'hide-undo', await active());
+  await p.click('#hide-undo');
+  check('the last Undo (which switches itself off) puts the focus on the hide layer', (await active()) === 'hide-layer' && await p.ev("document.getElementById('hide-undo').disabled"), await active());
+  // With the Brush kind, Add in the centre is off, so Delete on the last stroke cannot go there.
+  await p.click('#hide-kinds [data-kind="brush"]');
+  await stageDrag(p, [0.2, 0.3], [0.6, 0.5]);
+  await p.click('#hide-list li:nth-child(1) button[data-act="delete"]');
+  check('Delete on the last item with the Brush kind puts the focus on the hide layer (Add in the centre is off)', (await hideList(p)).length === 0 && (await active()) === 'hide-layer', await active());
+  await p.click('#hide-kinds [data-kind="rect"]');
+  await p.click('#hide-add');
+  await p.click('#hide-list li:nth-child(1) button[data-act="delete"]');
+  check('Delete on the last item with a shape kind puts the focus on Add in the centre', (await active()) === 'hide-add', await active());
+  // Select hands the focus to the layer, so the arrow keys work on the part at once.
+  await p.click('#hide-add');
+  await p.click('#hide-add');
+  await p.click('#hide-list li:nth-child(1) button[data-act="select"]');
+  check('Select puts the focus on the hide layer', (await active()) === 'hide-layer', await active());
+  const before = await hideReadout(p);
+  await hideKey(p, 'ArrowRight');
+  check('and the arrow keys then move the part that was selected', /^Square 1 selected/.test(before) && (await hideReadout(p)) !== before && /^Square 1 selected/.test(await hideReadout(p)), [before, await hideReadout(p)]);
+});
+
+// A new colour changes the selected shape or stroke, and the next part.
+flow('hide-colour', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await openHide(p);
+  const centrePixel = (): Promise<number[]> => p.ev(`(() => { const c = document.getElementById('hide-canvas'); return [...c.getContext('2d').getImageData(Math.round(c.width / 2), Math.round(c.height / 2), 1, 1).data]; })()`);
+  await p.click('#hide-add');
+  check('a new square is black', J(await centrePixel()) === '[0,0,0,255]', await centrePixel());
+  await p.click('#hide-swatches [data-colour="#ffffff"]');
+  check('pressing White turns the selected square white', J(await centrePixel()) === '[255,255,255,255]', await centrePixel());
+  check('the list still holds the one square, and Undo is on', J(await hideList(p)) === '["Square 1"]' && !(await p.ev("document.getElementById('hide-undo').disabled")));
+  await p.click('#hide-undo');
+  check('Undo takes the colour change back', J(await centrePixel()) === '[0,0,0,255]', await centrePixel());
+  await p.click('#hide-swatches [data-colour="#808080"]');
+  await p.press();
+  check('a result is shown', await p.ev("document.querySelectorAll('#results-list .ms-download').length === 1"));
+  await p.click('#hide-swatches [data-colour="#ffffff"]');
+  const stale = await p.ev("({ results: document.getElementById('results').hidden, stale: !document.getElementById('go-stale').hidden })");
+  check('a colour change on a part clears the old file', stale.results && stale.stale, stale);
+  const html = await p.ev("({ tag: document.getElementById('hide-size-readout').tagName, outputs: document.querySelectorAll('#hide-part output').length, help: document.getElementById('hide-help').textContent })");
+  check('the size readout is a plain span, not a live <output>, so it is not read out on every change', html.tag === 'SPAN' && html.outputs === 0, html);
+  check('the help says how to move another part and that a new colour changes the selected part', /press its Select button, then use the arrow keys/.test(html.help) && /new colour also changes the selected shape or stroke/.test(html.help), html.help);
+});
+
+
+flow('hide-sizelimit', DESKTOP, async (p) => {
+  await p.load(['jpeg-large.jpg']);
+  await openHide(p);
+  await p.click('#hide-add');
+  await p.click('input[name="resize"][value="size"]');
+  await p.press();
+  const files = await p.download();
+  if (check('one file downloaded', files.length === 1, files.map((f) => f.name))) {
+    const v = await verifyDownload(p, files[0], { fixture: 'jpeg-large.jpg', removed: ['red'], lossless: false, expectFormat: 'jpeg' });
+    check(`a hidden part with a size limit: still at most 1,000,000 bytes (${files[0].bytes.length.toLocaleString('en-GB')})`, files[0].bytes.length <= 950000, files[0].bytes.length);
+    // 20 per cent of the shorter side at any scale: the search only changes the scale.
+    const [x0, y0, x1, y1] = centreBox(v.back.width, v.back.height, 0.2, 4);
+    const r = py(REGION_PY, v.path, String(x0), String(y0), String(x1), String(y1));
+    check('the part is black in the smaller picture', Math.max(...r.mean) <= 8, r);
+    const ds = await resultDataset(p);
+    note('measured: size limit, jpeg-large.jpg with a square, worst mean difference per channel', ds.hideWorst);
+    check('the check after the save passed at the size the search chose', ds.hideChecked === '1' && Number(ds.hideWorst) <= 20, ds);
+  }
+});
+
+// The tolerances of the check after the save (PROBE_TOLERANCE in ts/app.ts) were set from these
+// runs: the same hidden parts, saved as each format at the qualities the page uses, with the
+// size of the part from 2 to 20 per cent of the shorter side. Every run must pass the check,
+// and its worst mean difference is recorded.
+flow('hide-tolerance', DESKTOP, async (p) => {
+  type Run = { label: string; fixture: string; kind: string; size: number; format: string; limit?: string; colour?: string; edge?: string; percent?: string; emoji?: string };
+  const runs: Run[] = [];
+  for (const kind of ['rect', 'emoji']) for (const size of [2, 5, 20]) {
+    for (const format of ['jpeg', 'webp', 'png']) runs.push({ label: `${kind} ${size}% ${format} (default quality)`, fixture: 'jpeg-everything.jpg', kind, size, format });
+  }
+  runs.push({ label: 'rect 20% jpeg, limit 60 KB (lowest qualities)', fixture: 'jpeg-everything.jpg', kind: 'rect', size: 20, format: 'jpeg', limit: '60' });
+  runs.push({ label: 'emoji 20% jpeg, limit 60 KB (lowest qualities)', fixture: 'jpeg-everything.jpg', kind: 'emoji', size: 20, format: 'jpeg', limit: '60' });
+  runs.push({ label: 'emoji 20% webp, limit 60 KB', fixture: 'jpeg-everything.jpg', kind: 'emoji', size: 20, format: 'webp', limit: '60' });
+  runs.push({ label: 'brush stroke jpeg on a PNG with see-through areas', fixture: 'png-transparent.png', kind: 'brush', size: 4, format: 'jpeg' });
+  runs.push({ label: 'brush stroke webp on a PNG with see-through areas', fixture: 'png-transparent.png', kind: 'brush', size: 4, format: 'webp' });
+  // The thinnest brush in each saturated colour: the encoder mixes the photo's colour into the
+  // pixels beside a thin stroke, which a check on every covered pixel took for a leak.
+  for (const [name, colour] of [['red', '#ff0000'], ['green', '#00ff00'], ['blue', '#0000ff'], ['other', '#d62828']]) {
+    for (const format of ['jpeg', 'webp']) runs.push({ label: `brush 0.5% ${name} ${format} (default quality)`, fixture: 'jpeg-everything.jpg', kind: 'brush', size: 0.5, format, colour });
+  }
+  runs.push({ label: 'brush 0.5% red jpeg, longest side 1280 on a 6000 pixel picture', fixture: 'jpeg-large.jpg', kind: 'brush', size: 0.5, format: 'jpeg', colour: '#ff0000', edge: '1280' });
+  runs.push({ label: 'emoji 2% jpeg, 10 per cent of a 6000 pixel picture', fixture: 'jpeg-large.jpg', kind: 'emoji', size: 2, format: 'jpeg', percent: '10' });
+  runs.push({ label: 'emoji 5% jpeg, limit 15 KB on a 6000 pixel picture', fixture: 'jpeg-large.jpg', kind: 'emoji', size: 5, format: 'jpeg', limit: '15' });
+  // The size search goes down to quality 0.7 and then makes the picture smaller: tight limits.
+  for (const limit of ['30', '15']) {
+    for (const size of [2, 3]) runs.push({ label: `emoji ${size}% jpeg, limit ${limit} KB (lowest quality, smaller picture)`, fixture: 'jpeg-everything.jpg', kind: 'emoji', size, format: 'jpeg', limit });
+  }
+  runs.push({ label: 'emoji 2% jpeg, limit 40 KB on a 6000 pixel picture', fixture: 'jpeg-large.jpg', kind: 'emoji', size: 2, format: 'jpeg', limit: '40' });
+  runs.push({ label: 'brush 0.5% red webp, limit 15 KB', fixture: 'jpeg-everything.jpg', kind: 'brush', size: 0.5, format: 'webp', colour: '#ff0000', limit: '15' });
+  runs.push({ label: 'brush 1% red jpeg, limit 40 KB on a 6000 pixel picture', fixture: 'jpeg-large.jpg', kind: 'brush', size: 1, format: 'jpeg', colour: '#ff0000', limit: '40' });
+  runs.push({ label: 'brush 0.5% blue webp, limit 100 KB on a 6000 pixel picture', fixture: 'jpeg-large.jpg', kind: 'brush', size: 0.5, format: 'webp', colour: '#0000ff', limit: '100' });
+  // Every quick pick, small, saved as small as the search goes: emoji differ in contrast.
+  for (const emoji of ['🙂', '😎', '🙈', '🐱', '🌸', '⭐', '❤️', '👻']) {
+    for (const format of ['jpeg', 'webp']) for (const size of [2, 5]) runs.push({ label: `emoji ${emoji} ${size}% ${format}, limit 15 KB`, fixture: 'jpeg-everything.jpg', kind: 'emoji', size, format, limit: '15', emoji });
+  }
+  runs.push({ label: 'circle 2% jpeg, limit 15 KB', fixture: 'jpeg-everything.jpg', kind: 'ellipse', size: 2, format: 'jpeg', limit: '15' });
+  const worstByFormat: Record<string, number> = {};
+  const overByFormat: Record<string, number> = {};
+  for (const r of runs) {
+    await p.load([r.fixture]);
+    await openHide(p);
+    // The size choice stays from one run to the next, so each run starts from "Keep the size".
+    await p.click('input[name="resize"][value="none"]');
+    await p.click(`#hide-kinds [data-kind="${r.kind}"]`);
+    if (r.emoji) await p.click(`#hide-emoji-picks [data-emoji="${r.emoji}"]`);
+    if (r.colour) await p.ev(`(() => { const c = document.getElementById('hide-colour-input'); c.value = ${J(r.colour)}; c.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await p.ev(`(() => { const s = document.getElementById('hide-size'); s.value = ${J(String(r.size))}; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    if (r.kind === 'brush') await stageDrag(p, [0.2, 0.3], [0.8, 0.6]);
+    else await p.click('#hide-add');
+    await p.setSelect('#format-select', r.format);
+    if (r.edge) {
+      await p.click('input[name="resize"][value="edge"]');
+      await p.typeInto('#resize-edge', r.edge);
+    }
+    if (r.percent) {
+      await p.click('input[name="resize"][value="percent"]');
+      await p.typeInto('#resize-percent', r.percent);
+    }
+    if (r.limit) {
+      await p.click('input[name="resize"][value="size"]');
+      await p.typeInto('#resize-size', r.limit);
+      await p.setSelect('#resize-unit', '1000');
+    }
+    await p.press();
+    const ok = await p.ev("document.querySelectorAll('#results-list .ms-download').length === 1");
+    const ds = ok ? await resultDataset(p) : null;
+    const facts = ok ? await p.ev("document.querySelector('.ms-result-facts').textContent") : await p.ev("document.querySelector('#results-list').textContent");
+    check(`${r.label}: the check after the save passes`, ok && !!ds, facts);
+    if (ds) {
+      note(`measured ${r.label}`, `worst ${ds.hideWorst}, far share ${ds.hideOver} (checked ${ds.hideChecked}, skipped ${ds.hideSkipped}; ${facts})`);
+      const key = r.format === 'png' ? 'png' : `${r.format} ${r.kind === 'emoji' ? 'emoji' : 'solid'}`;
+      worstByFormat[key] = Math.max(worstByFormat[key] ?? 0, Number(ds.hideWorst));
+      overByFormat[key] = Math.max(overByFormat[key] ?? 0, Number(ds.hideOver));
+    }
+  }
+  note('worst per format over all runs', worstByFormat);
+  note('largest share of far pixels per format over all runs', overByFormat);
+  check('PNG stays within 2, JPEG and WebP within 20 (32 for an emoji), and no far pixels', (worstByFormat.png ?? 0) <= 2 && (worstByFormat['jpeg solid'] ?? 0) <= 20 && (worstByFormat['webp solid'] ?? 0) <= 20 && (worstByFormat['jpeg emoji'] ?? 0) <= 32 && (worstByFormat['webp emoji'] ?? 0) <= 32 && Math.max(...Object.values(overByFormat)) <= 0.01, { worstByFormat, overByFormat });
+});
+
+// Fail closed: when the new file does not show what was drawn, it is not offered. The browser's
+// encoder is swapped for one that saves a white picture, which a person would never get.
+flow('hide-failclosed', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  await openHide(p);
+  await p.click('#hide-add');
+  await p.ev(`(() => { const orig = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (cb, type, q) { const c = document.createElement('canvas'); c.width = this.width; c.height = this.height; const x = c.getContext('2d'); x.fillStyle = '#ffffff'; x.fillRect(0, 0, c.width, c.height); return orig.call(c, cb, type, q); }; })()`);
+  await p.press();
+  const st = await p.ev(`({ links: document.querySelectorAll('#results-list .ms-download').length, share: document.querySelectorAll('#results-list .ms-share-btn, #results-list .ms-copy-btn').length,
+    alert: document.querySelector('#results-list [role="alert"]')?.textContent || '', title: document.querySelector('#results-list .ms-result-title')?.textContent })`);
+  check('a new file that does not match what was drawn is not offered: an error, no Save, no Share, no Copy', st.links === 0 && st.share === 0 && st.alert === 'The new file could not be made. The hidden parts could not be confirmed in the new file, so it is not offered. Try again, or choose PNG.', st);
+  const said = await p.ev("document.getElementById('announcer').textContent");
+  check('the page announces that the new file could not be made', /could not be made/.test(said), said);
+});
+
+flow('hide-names', DESKTOP, async (p) => {
+  await p.load(['jpeg-everything.jpg']);
+  const edit = await axOf(p, '#edit-toggle');
+  check('"Edit the picture" is a tick box with that name', edit.role === 'checkbox' && edit.name === 'Edit the picture', edit);
+  await p.click('label[for="edit-toggle"]');
+  const crop = await axOf(p, '#crop-toggle');
+  check('"Crop the picture" is a tick box with that name', crop.role === 'checkbox' && crop.name === 'Crop the picture', crop);
+  const tools = await p.ev("[...document.querySelectorAll('#edit-tools button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])");
+  check('the tool switch holds two buttons, Crop and Hide parts, one pressed', J(tools) === '[["Crop","true"],["Hide parts","false"]]', tools);
+  const group = await p.ev("document.getElementById('edit-tools').getAttribute('aria-label')");
+  check('the tool switch is a group named "Editing tool"', group === 'Editing tool', group);
+  await p.click('#edit-tools [data-tool="hide"]');
+  const hideBtn = await axOf(p, '#edit-tools [data-tool="hide"]');
+  check('"Hide parts" is a button with that name', hideBtn.role === 'button' && hideBtn.name === 'Hide parts', hideBtn);
+  for (const [kind, name] of [['rect', 'Square'], ['ellipse', 'Circle'], ['emoji', 'Emoji'], ['brush', 'Brush']]) {
+    const ax = await axOf(p, `#hide-kinds [data-kind="${kind}"]`);
+    check(`the ${name} kind chip is a button named "${name}"`, ax.role === 'button' && ax.name === name, ax);
+  }
+  const size = await axOf(p, '#hide-size');
+  check('the size slider is a slider named "Size"', size.role === 'slider' && size.name === 'Size', size);
+  const layer = await axOf(p, '#hide-layer');
+  check('the hide layer is an application named "Hide parts area"', layer.role === 'application' && layer.name === 'Hide parts area' && /Tap or click the picture to add/.test(layer.description || ''), layer);
+  for (const [id, name] of [['hide-add', 'Add in the centre'], ['hide-undo', 'Undo'], ['hide-clear', 'Remove all']]) {
+    const ax = await axOf(p, `#${id}`);
+    check(`${id} is a button named "${name}"`, ax.role === 'button' && ax.name === name, ax);
+  }
+  const colourInput = await axOf(p, '#hide-colour-input');
+  check('the other colour picker has a name that says so', /Other colour/.test(colourInput.name || ''), colourInput);
+  const swatches = await p.ev("[...document.querySelectorAll('#hide-swatches .ms-swatch')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])");
+  check('three swatches, Black pressed to start with', J(swatches) === '[["Black","true"],["White","false"],["Grey","false"]]', swatches);
+  await p.click('#hide-swatches [data-colour="#ffffff"]');
+  check('a swatch changes the colour shown', (await p.ev("document.getElementById('hide-colour-shown').textContent")) === 'Colour: White.');
+  // The size slider is the size of the next item, and of the selected one.
+  await p.ev("(() => { const s = document.getElementById('hide-size'); s.value = '50'; s.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  await p.click('#hide-add');
+  check('the size slider sets the size of the next part (50 per cent: 330 pixels)', /330 pixels/.test(await hideReadout(p)), await hideReadout(p));
+  await p.ev("(() => { const s = document.getElementById('hide-size'); s.value = '10'; s.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  check('and of the selected part when there is one (10 per cent: 66 pixels)', /^Square 1 selected: 10 per cent of the shorter side, 66 pixels/.test(await hideReadout(p)) && (await hideList(p)).length === 1, await hideReadout(p));
+  await p.click('#hide-kinds [data-kind="brush"]');
+  const brush = await p.ev("({ min: document.getElementById('hide-size').min, max: document.getElementById('hide-size').max, value: document.getElementById('hide-size').value, add: document.getElementById('hide-add').disabled })");
+  check('the Brush kind makes the slider a width from 0.5 to 20 per cent, 4 to start with, and turns Add in the centre off', brush.min === '0.5' && brush.max === '20' && brush.value === '4' && brush.add, brush);
+  await p.shot('3-hide-controls', { selector: '#preview-card' });
 });
 
 flow('png-to-jpeg', DESKTOP, async (p) => {
@@ -1604,11 +2328,11 @@ flow('heic', DESKTOP, async (p) => {
     noteShown: !document.getElementById('preview-missing').hidden,
     formatHidden: document.getElementById('format-field').hidden, formatDisabled: document.getElementById('format-select').disabled,
     resizeHidden: document.getElementById('resize-set').hidden,
-    cropHidden: document.getElementById('crop-toggle').closest('label').hidden,
+    cropHidden: document.getElementById('edit-toggle').closest('label').hidden,
     items: document.querySelectorAll('#meta-groups .ms-check').length,
     mode: document.getElementById('mode-line').textContent })`);
-  check('HEIC that the browser cannot decode: the page says so, word for word', st.note === 'Preview is not available for HEIC in this browser. Removing metadata still works; cropping, resizing and changing format do not.' && st.noteShown, st.note);
-  check('crop, size and format are disabled for it', st.formatHidden && st.formatDisabled && st.resizeHidden && st.cropHidden, st);
+  check('HEIC that the browser cannot decode: the page says so, word for word', st.note === 'Preview is not available for HEIC in this browser. Removing metadata still works; editing, resizing and changing format do not.' && st.noteShown, st.note);
+  check('editing, size and format are disabled for it', st.formatHidden && st.formatDisabled && st.resizeHidden && st.cropHidden, st);
   const editNote = await p.ev("document.getElementById('edit-unavailable').hidden ? '' : document.getElementById('edit-unavailable').textContent");
   check('the size and format card explains why, without repeating the preview sentence word for word', editNote.length > 20 && editNote !== st.note, editNote);
   check('its metadata is still listed', st.items > 0, st.items);
@@ -2019,6 +2743,7 @@ flow('hdr-again', DESKTOP, async (p) => {
 // says so, because the gain map was kept.
 flow('hdr-crop', DESKTOP, async (p) => {
   await p.load(['jpeg-ultrahdr-like.jpg']);
+  await p.click('label[for="edit-toggle"]');
   await p.click('label[for="crop-toggle"]');
   await p.click('#crop-ratios [data-ratio="1:1"]');
   await p.press();
@@ -2034,7 +2759,7 @@ flow('hdr-crop', DESKTOP, async (p) => {
 
 flow('two-files', DESKTOP, async (p) => {
   await p.load(['jpeg-everything.jpg', 'webp-everything.webp']);
-  const st = await p.ev("({ files: document.querySelectorAll('#file-list .ms-file').length, crop: document.getElementById('crop-toggle').closest('label').hidden, multi: !document.getElementById('crop-multi').hidden, title: document.getElementById('preview-title').textContent, preview: document.getElementById('name-preview').textContent })");
+  const st = await p.ev("({ files: document.querySelectorAll('#file-list .ms-file').length, crop: document.getElementById('edit-toggle').closest('label').hidden, multi: !document.getElementById('edit-multi').hidden, title: document.getElementById('preview-title').textContent, preview: document.getElementById('name-preview').textContent })");
   check('both pictures are listed, with crop turned off for several', st.files === 2 && st.crop && st.multi, st);
   check('the expected names are numbered', /image-1, image-2/.test(st.preview), st.preview);
   const label = await p.ev("document.getElementById('go-btn').textContent");
@@ -2174,6 +2899,7 @@ flow('phone', PHONE, async (p) => {
   await p.shot('2-loaded-full', { full: true });
   await p.shotAtButton('2-loaded-button');
 
+  await p.click('label[for="edit-toggle"]');
   await p.click('label[for="crop-toggle"]');
   await p.click('#crop-ratios [data-ratio="4:5"]');
   const first = await p.ev("document.getElementById('crop-readout').textContent");
@@ -2201,7 +2927,7 @@ flow('phone', PHONE, async (p) => {
   await p.shot('4-result-full', { full: true });
 
   // Default, no crop, on the phone too.
-  await p.click('label[for="crop-toggle"]');
+  await p.click('label[for="edit-toggle"]');
   await p.press();
   files = await p.download();
   check('phone: default scrub downloads image.public.jpg', files.length === 1 && files[0].name === 'image.public.jpg', files.map((f) => f.name));
