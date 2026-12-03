@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Render the 512 x 512 store icon that Zapstore and F-Droid display.
 
-WHY THIS EXISTS. The APK ships no raster icon: the launcher icon is an adaptive-icon
-XML built from vectors, because density PNGs are a source of build nondeterminism.
-Android renders that happily, but a store front-end looks for a bitmap and shows an
-empty tile without one. So the store icon is supplied as Fastlane metadata instead,
-and the APK is untouched.
+WHY THIS EXISTS. The launcher icon is an adaptive-icon XML built from vectors, because
+density PNGs generated at build time are a source of build nondeterminism. Android renders
+that happily, but a store front-end looks for a bitmap and shows an empty tile without one.
+So the store icon is supplied as Fastlane metadata. android/tools/build-legacy-icons.py
+cuts the ten committed launcher PNGs (res/mipmap-*dpi) out of this file, so the APK carries
+a real bitmap of the same icon for indexers that read the APK itself (Zapstore's zsp).
 
 The composition mirrors the adaptive icon exactly: the page's background colour,
 favicon.svg scaled by 0.78 and centred on its own bounding box inside a 108 unit

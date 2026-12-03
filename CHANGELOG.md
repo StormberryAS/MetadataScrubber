@@ -2,6 +2,12 @@
 
 MetadataScrubber for Android, newest first. The release text of each version, which GitHub Releases and Zapstore show, is in `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (from 0.0.2). The app runs the same files as the website, metadata.stormberry.as, which is published from the same repository; from 1.0.0 the Google Play edition (`no.stormberry.metadatascrubber.play`) carries the same version name, with versionCode 1000 plus the one below.
 
+## 1.2.1 (versionCode 10), 2026-12-03
+
+- **The app icon is now also in the app as ordinary icon pictures.** The app had a vector (adaptive) icon only, which store software that reads the icon from the APK, such as Zapstore's, cannot draw. With no icon picture to find, it took the largest picture in the app, a star from a library, and the Zapstore page of 1.2.0 shows that star. 1.2.1 adds ten icon pictures (`res/mipmap-mdpi` to `res/mipmap-xxxhdpi`, `ic_launcher.png` and `ic_launcher_round.png`), cut from the store icon by `android/tools/build-legacy-icons.py` (Pillow only; the same input gives the same bytes) and pinned in `android/tools/legacy-icons.sha256`. They are committed files, not made by the build, so the build stays reproducible. Phones show the same icon as before: Android 7.x still draws the vector icon, and Android 8 and later the adaptive icon. The new pictures are for store software that reads the icon from the APK.
+- The app bundles the website as it now stands: the list of Stormberry apps at the foot of the page now includes Twinlit, right after UsernameGenerator (website commit 55b6d45 of 2026-11-30).
+- Nothing else changes: the app's code is the same as in 1.2.0, and so are its permissions, one (the camera) and no internet access.
+
 ## 1.2.0 (versionCode 9), 2026-11-30
 
 - **Edit the picture.** "Crop the picture" is now one of two tools under a tick box called Edit the picture: **Crop** (as before; it stays off until you tick it, so a person who only hides parts is not cropped) and **Hide parts**. Both apply together, and both need one picture at a time.

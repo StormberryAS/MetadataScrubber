@@ -185,15 +185,19 @@ android {
         // 1.1.1 (code 7): Save writes the new file over an existing one whole or not at all: a storage app that refuses "write and truncate" gets a plain write, and the save then fails (and the mixed file goes) unless the file is exactly the new picture, so an older, longer file's end (a Motion Photo's video, say) can never follow it (SaveTarget.kt; Marcos, 2026-10-12: "1- next release"). The app also bundles the website as it stands since 1.1.0, among it the engine fix that finds and removes text stored under names such as constructor in PNG text or XMP (2026-10-16). The Play build is 1.1.1 too, code 1007.
         // 1.1.2 (code 8): lens details in XMP get their own amber Lens line, as lens details from EXIF have, instead of being listed under Camera make and model (owed since 2026-10-03); and the code is TypeScript (TS-STEP-1, Marcos, 2026-10-31: "move MetadataScrubber fully to TypeScript"), compiled to the JavaScript the app bundles and the website serves; the move added only types, so it changes nothing a person sees or uses (2026-11-05). The app also bundles the website as it stands since 1.1.1, among it GDPRLetterBuilder in the list of Stormberry apps at the foot of the page (2026-10-30). The Play build is 1.1.2 too, code 1008.
         // 1.2.0 (code 9): Edit the picture, with Hide parts next to Crop (solid shapes, emoji and a brush painted into the pixels, checked in the new file; Marcos, 2026-11-26), and Inter on the in-app camera screen's three text lines (owed since 1.1.0). The Play build is 1.2.0 too, code 1009 (2026-11-30).
-        versionCode = 9
-        versionName = "1.2.0"
+        // 1.2.1 (code 10): the launcher icon is now also in the app as ten ordinary icon pictures (res/mipmap-*dpi/ic_launcher.png and ic_launcher_round.png, cut from the store icon by android/tools/build-legacy-icons.py), so that a store indexer such as Zapstore's finds the app's own icon and not the star of a library, which the 1.2.0 listing shows (found 2026-12-01); the app also bundles the website as it stands since 1.2.0, among it Twinlit in the list of Stormberry apps at the foot of the page. No other change. A Play build would be 1.2.1 too, code 1010 (2026-12-03).
+        versionCode = 10
+        versionName = "1.2.1"
         // Play line, derived from the code above (see playVersionCodeOffset); same versionName.
         if (playBuild) {
             versionCode = playVersionCodeOffset + versionCode!!
         }
 
-        // Density PNGs generated from vectors are a source of build nondeterminism, and the
-        // app ships vector icons only.
+        // Density PNGs GENERATED from vectors at build time are a source of build nondeterminism,
+        // so none are generated. The ten launcher PNGs in res/mipmap-*dpi are committed files
+        // (android/tools/build-legacy-icons.py wrote them), which the build only copies. They
+        // exist so that a store indexer, which cannot render an adaptive icon, finds the app's
+        // own launcher bitmap instead of a library's 192 px star.
         vectorDrawables.generatedDensities()
     }
 

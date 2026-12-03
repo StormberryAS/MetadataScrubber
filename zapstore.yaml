@@ -97,12 +97,12 @@ website: https://metadata.stormberry.as
 # compare link, and all Zapstore showed for 1.0.0 and 1.0.1. A plain text file is used
 # whole. Point it at the changelog of the versionCode being released, and change the
 # number at every release.
-release_notes: ./fastlane/metadata/android/en-US/changelogs/9.txt
+release_notes: ./fastlane/metadata/android/en-US/changelogs/10.txt
 
-# The APK ships no raster icon (the launcher icon is an adaptive-icon XML built
-# from vectors), and a store front-end without a bitmap shows an empty tile. So
-# the icon is supplied here, rendered from favicon.svg by
-# android/tools/build-store-icon.py with the same composition as the launcher.
+# The APK now carries ten raster launcher pictures (res/mipmap-*dpi), which Zapstore's
+# indexer reads. This icon is the listing icon, rendered from favicon.svg by
+# android/tools/build-store-icon.py with the same composition as the launcher. It is
+# used only when the APK gives no icon.
 icon: ./fastlane/metadata/android/en-US/images/icon.png
 
 # Phone screenshots of the app, captured on an API 36 emulator at

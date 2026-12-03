@@ -1,0 +1,1 @@
+The app icon is now also stored in the app as ordinary icon pictures, so app stores that read the icon from the app show it correctly. The list of Stormberry apps at the foot of the page now includes Twinlit. Still one permission, the camera, and no internet access. Full log: https://github.com/StormberryAS/MetadataScrubber/blob/main/CHANGELOG.md
